@@ -5,10 +5,18 @@ All notable changes to `nvl/activity` are documented here.
 
 ## [Unreleased]
 
+## [7.4.1] - 2026-12-07
+
 ### Fixed
 
 - Under Ownership, a soft-deleted (trashed) subject stays a valid Activity subject inside its owner partition. Automatic `deleted` capture of an owned `SoftDeletes` model, `forceDelete()` of a trashed owned model, explicit recording on a trashed subject and `ActivityReader::timeline()` of a trashed subject previously threw `OwnershipViolation` because the canonical reload excluded trashed rows. Other owners still cannot record on or read the trashed subject.
 - `nvl:activity:doctor` reports `retention.schedule` as an error when Ownership captures Activity facts: the built-in schedule runs `nvl:activity:purge-system` without an owner scope and fails on every run. A new `capture.connection` error check lists mapped owned models whose automatic capture Ownership refuses because Activity uses a separate connection. Doctor output now contains this additional check, so `nvl:activity:doctor` exits with failure for these previously unreported configurations.
+
+<!-- NVL GENERATED CHANGES START -->
+### Changed
+
+- Waves 1-3 correctness, security, curl reuse, and skill fixes across 15 packages
+<!-- NVL GENERATED CHANGES END -->
 
 ## [7.4.0] - 2026-11-17
 
