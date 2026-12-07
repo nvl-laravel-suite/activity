@@ -9,6 +9,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Nvl\Activity\Models\ActivityLog;
 use Nvl\Activity\Services\ActivityModelRegistry;
 use Nvl\Support\Exceptions\BusinessException;
@@ -330,7 +332,7 @@ readonly class ActivityOwnershipGuard
         $this->deletingSubjects[$subject] = ['ownership' => $this->attributes(), 'admission' => $this->boundary->key('activity.events', 'relations')];
     }
 
-    /** Validate caller-supplied subject identities against persisted ownership. */
+    /** Validate caller-supplied subject identities against persisted ownership; trashed rows remain valid subjects. */
     public function assertSubject(Model $subject): void
     {
         $this->attributes();
@@ -351,7 +353,11 @@ readonly class ActivityOwnershipGuard
                 || ($originalIdentifier === null && ! $subject->wasRecentlyCreated)) {
                 throw $this->violation('Activity subjects require canonical persisted identities.');
             }
-            $canonical = $this->boundary->query($canonical->newQuery(), $definition->key)->whereKey($originalIdentifier ?? $identifier)->first();
+            $query = $canonical->newQuery();
+            if (in_array(SoftDeletes::class, class_uses_recursive($canonical), true)) {
+                $query->withoutGlobalScope(SoftDeletingScope::class);
+            }
+            $canonical = $this->boundary->query($query, $definition->key)->whereKey($originalIdentifier ?? $identifier)->first();
             if (! $canonical instanceof Model) {
                 throw $this->violation('Activity subjects require a persisted canonical row in the current partition.');
             }

@@ -312,6 +312,19 @@ test('system retention scheduling requires explicit enablement', function (): vo
         ->and($event->withoutOverlapping)->toBeTrue();
 });
 
+test('without Ownership the doctor accepts a valid retention schedule and a separate Activity connection', function (): void {
+    config()->set('nvl-activity.retention.schedule.enabled', true);
+    config()->set('nvl-activity.retention.schedule.time', '03:15');
+    config()->set('nvl-activity.retention.system_logs_days', 45);
+    config()->set('database.connections.activity_separate', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    config()->set('nvl-activity.connection', 'activity_separate');
+
+    $checks = collect(app(ActivityDoctor::class)->inspect())->keyBy('key');
+
+    expect($checks['retention.schedule']['passed'] ?? null)->toBeTrue()
+        ->and($checks['capture.connection']['passed'] ?? null)->toBeTrue();
+});
+
 test('system-only retention preserves user-originated audit rows', function (): void {
     $createdAt = now()->subDays(120);
 

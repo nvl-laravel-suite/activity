@@ -4,16 +4,21 @@ declare(strict_types=1);
 
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Nvl\Activity\Enums\ActivityDoctorSeverity;
 use Nvl\Activity\Jobs\PurgeActivityLogsJob;
 use Nvl\Activity\Models\ActivityLog;
 use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Services\ActivityCaptureContext;
+use Nvl\Activity\Services\ActivityDoctor;
+use Nvl\Activity\Services\ActivityReader;
 use Nvl\Activity\Services\ActivityRecorder;
 use Nvl\Activity\Services\MappingRegistry;
 use Nvl\Activity\Tests\Fixtures\OwnershipActor;
 use Nvl\Activity\Tests\Fixtures\OwnershipCompany;
 use Nvl\Activity\Tests\Fixtures\OwnershipSubject;
+use Nvl\Activity\Tests\Fixtures\OwnershipTrashableSubject;
 use Nvl\Activity\Tests\OwnershipTestCase;
 use Nvl\Activity\Tests\Stubs\TestActivityMapping;
 use Nvl\Ownership\Services\OwnershipRunner;
@@ -113,6 +118,39 @@ it('keeps automatic create update and deleted-subject evidence in the captured o
     });
 });
 
+it('captures soft deletion and reads a trashed subject timeline only inside its captured owner', function (): void {
+    app(ActivityCaptureContext::class)->run(SystemActor::Background, function (): void {
+        app(MappingRegistry::class)->register(new TestActivityMapping(OwnershipTrashableSubject::class));
+        $runner = app(OwnershipRunner::class);
+        $actor = OwnershipActor::query()->firstOrFail();
+        $subject = $runner->run(OwnershipCompany::query()->findOrFail(7), $actor, function (): OwnershipTrashableSubject {
+            $subject = app(OwnershipWriter::class)->create(OwnershipTrashableSubject::class, fn (OwnershipAssignment $assignment): OwnershipTrashableSubject => OwnershipTrashableSubject::query()->create([...$assignment->attributes(), 'id' => 32, 'name' => 'Trashable']));
+            $subject->delete();
+            app(ActivityRecorder::class)->record(['subject' => $subject, 'event' => 'archived'], SystemActor::Background);
+            $timeline = app(ActivityReader::class)->timeline($subject, SystemActor::Background);
+
+            expect($subject->trashed())->toBeTrue()
+                ->and(OwnershipTrashableSubject::onlyTrashed()->whereKey(32)->exists())->toBeTrue()
+                ->and($timeline->pluck('event')->all())->toEqualCanonicalizing(['created', 'deleted', 'archived'])
+                ->and(ActivityLog::query()->where('event', 'deleted')->sole()->subject_id)->toBe('32')
+                ->and(ActivityLog::query()->pluck('owner_scope_key')->unique())->toHaveCount(1);
+
+            return $subject;
+        });
+        $runner->run(OwnershipCompany::query()->findOrFail(8), $actor, function () use ($subject): void {
+            expect(fn () => app(ActivityReader::class)->timeline($subject, SystemActor::Background))->toThrow(OwnershipViolation::class)
+                ->and(fn () => app(ActivityRecorder::class)->record(['subject' => $subject, 'event' => 'archived'], SystemActor::Background))->toThrow(OwnershipViolation::class)
+                ->and(ActivityLog::query()->count())->toBe(0);
+        });
+        $runner->run(OwnershipCompany::query()->findOrFail(7), $actor, function () use ($subject): void {
+            $subject->forceDelete();
+
+            expect(OwnershipTrashableSubject::withTrashed()->whereKey(32)->exists())->toBeFalse()
+                ->and(ActivityLog::query()->where('event', 'deleted')->count())->toBe(2);
+        });
+    });
+});
+
 it('records an owned actor deleting its own record inside the captured owner', function (): void {
     app(MappingRegistry::class)->register(new TestActivityMapping(OwnershipSubject::class));
     $runner = app(OwnershipRunner::class);
@@ -152,4 +190,29 @@ it('hydrates ownership columns on registered owned causers and skips deletion ca
         $unmapped->delete();
         expect(ActivityLog::query()->where('event', 'deleted')->count())->toBe(0);
     });
+});
+
+it('reports the owner-less retention schedule as an error while Ownership captures activity', function (): void {
+    config()->set('nvl-activity.retention.schedule.enabled', true);
+    config()->set('nvl-activity.retention.schedule.time', '03:15');
+    config()->set('nvl-activity.retention.system_logs_days', 45);
+
+    $check = collect(app(ActivityDoctor::class)->inspect())->firstWhere('key', 'retention.schedule');
+
+    expect($check['passed'] ?? null)->toBeFalse()
+        ->and($check['severity'] ?? null)->toBe(ActivityDoctorSeverity::Error)
+        ->and(fn () => Artisan::call('nvl:activity:purge-system', ['--days' => 45]))->toThrow(OwnershipViolation::class);
+});
+
+it('reports automatic capture of owned models on a separate Activity connection as an error', function (): void {
+    app(MappingRegistry::class)->register(new TestActivityMapping(OwnershipSubject::class));
+    $shared = collect(app(ActivityDoctor::class)->inspect())->firstWhere('key', 'capture.connection');
+    config()->set('database.connections.activity_separate', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+    config()->set('nvl-activity.connection', 'activity_separate');
+    $separate = collect(app(ActivityDoctor::class)->inspect())->firstWhere('key', 'capture.connection');
+
+    expect($shared['passed'] ?? null)->toBeTrue()
+        ->and($separate['passed'] ?? null)->toBeFalse()
+        ->and($separate['severity'] ?? null)->toBe(ActivityDoctorSeverity::Error)
+        ->and($separate['message'] ?? null)->toContain(OwnershipSubject::class);
 });

@@ -13,8 +13,10 @@ use Nvl\Activity\Definitions\Tables\ActivityTables;
 use Nvl\Activity\Enums\ActivityDoctorSeverity;
 use Nvl\Activity\Jobs\PurgeActivityLogsJob;
 use Nvl\Activity\Models\ActivityLog;
+use Nvl\Activity\Traits\HasModelActivity;
 use Nvl\Support\Config\PackageOptions;
 use Nvl\Support\Config\PackageStorage;
+use Nvl\Support\Ownership\Services\OwnershipResourceRegistry;
 use Throwable;
 
 /**
@@ -80,6 +82,7 @@ final class ActivityDoctor
             $this->queueCheck(),
             $this->cacheLockCheck(),
             $this->scheduleCheck(),
+            $this->captureConnectionCheck(),
         ];
     }
 
@@ -606,6 +609,15 @@ final class ActivityDoctor
             );
         }
 
+        if ($this->ownershipCapturesActivity()) {
+            return $this->check(
+                key: 'retention.schedule',
+                severity: ActivityDoctorSeverity::Error,
+                passed: false,
+                message: $this->translated('schedule_ownership_unsupported'),
+            );
+        }
+
         $time = config('nvl-activity.retention.schedule.time');
         $days = config('nvl-activity.retention.system_logs_days');
         $passed = is_string($time)
@@ -621,6 +633,61 @@ final class ActivityDoctor
                 ? $this->translated('schedule_enabled', ['time' => (string) $time])
                 : $this->translated('schedule_invalid'),
         );
+    }
+
+    /**
+     * Report owned models whose automatic capture Ownership refuses because Activity commits on another connection.
+     *
+     * @return array{key:string,severity:ActivityDoctorSeverity,passed:bool,message:string}
+     */
+    private function captureConnectionCheck(): array
+    {
+        $separate = [];
+        try {
+            if ($this->ownershipCapturesActivity()) {
+                $default = config('database.default');
+                $activity = ActivityModelRegistry::newInstance()->getConnectionName() ?? $default;
+                foreach (array_keys(app(MappingRegistry::class)->all()) as $class) {
+                    if (is_a($class, Model::class, true)
+                        && in_array(HasModelActivity::class, class_uses_recursive($class), true)
+                        && $this->ownedModel($class)
+                        && ((new $class)->getConnectionName() ?? $default) !== $activity) {
+                        $separate[] = $class;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            return $this->check('capture.connection', ActivityDoctorSeverity::Error, false, $this->translated('configuration_values_invalid'));
+        }
+
+        return $this->check(
+            key: 'capture.connection',
+            severity: ActivityDoctorSeverity::Error,
+            passed: $separate === [],
+            message: $separate === []
+                ? $this->translated('capture_connection_shared')
+                : $this->translated('capture_connection_separate', ['models' => implode(', ', $separate)]),
+        );
+    }
+
+    /** Report whether Ownership captures Activity facts, so every Activity operation needs an admitted owner scope. */
+    private function ownershipCapturesActivity(): bool
+    {
+        $definition = app(OwnershipResourceRegistry::class)->all()['activity.events'] ?? null;
+
+        return $definition !== null && $definition->ownership->strategy !== 'unscoped';
+    }
+
+    /** Report whether a model class is registered as an owned (not unscoped) Ownership resource. */
+    private function ownedModel(string $class): bool
+    {
+        foreach (app(OwnershipResourceRegistry::class)->all() as $definition) {
+            if ($definition->model === $class) {
+                return $definition->ownership->strategy !== 'unscoped';
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nvl\Activity\Tests;
 
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Schema;
 use LogicException;
 use ReflectionClass;
@@ -33,6 +34,19 @@ abstract class SpatieIntegrationTestCase extends TestCase
             ...parent::getPackageProviders($app),
             ...(class_exists(ActivitylogServiceProvider::class) ? [ActivitylogServiceProvider::class] : []),
         ];
+    }
+
+    /**
+     * The Spatie log and business tables exist only in this schema, so never reuse a schema another test case
+     * migrated without them, nor leave them behind on a persistent database for a later test case.
+     */
+    protected function beforeRefreshingDatabase(): void
+    {
+        RefreshDatabaseState::$migrated = false;
+        RefreshDatabaseState::$inMemoryConnections = [];
+        $this->beforeApplicationDestroyed(static function (): void {
+            RefreshDatabaseState::$migrated = false;
+        });
     }
 
     /** Create Spatie's own log table from its shipped migration, plus one business table per engine. */

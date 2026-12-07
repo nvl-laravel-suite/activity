@@ -17,6 +17,7 @@ use Nvl\Activity\Tests\Fixtures\OwnershipActor;
 use Nvl\Activity\Tests\Fixtures\OwnershipCompany;
 use Nvl\Activity\Tests\Fixtures\OwnershipSubject;
 use Nvl\Activity\Tests\Fixtures\OwnershipSubjectAdapter;
+use Nvl\Activity\Tests\Fixtures\OwnershipTrashableSubject;
 use Nvl\Ownership\Contracts\CentralAccess;
 use Nvl\Ownership\Contracts\OwnerAccess;
 use Nvl\Ownership\Contracts\OwnershipAdoptionAccess;
@@ -114,8 +115,16 @@ abstract class OwnershipTestCase extends TestCase
                 $table->string('name');
                 $table->foreign('company_id')->references('id')->on('activity_test_companies');
             });
+            $schema->create('activity_test_trashable_subjects', static function (Blueprint $table): void {
+                $table->unsignedBigInteger('id')->primary();
+                $table->unsignedBigInteger('company_id');
+                $table->string('name');
+                $table->softDeletes();
+                $table->foreign('company_id')->references('id')->on('activity_test_companies');
+            });
         }
         $this->app->make(OwnershipResourceRegistry::class)->register(new OwnershipResourceDefinition('fixture.subjects', 'fixture', OwnershipSubject::class, OwnershipSubject::ownershipDefinition()));
+        $this->app->make(OwnershipResourceRegistry::class)->register(new OwnershipResourceDefinition('fixture.trashable_subjects', 'fixture', OwnershipTrashableSubject::class, OwnershipTrashableSubject::ownershipDefinition()));
         $this->app->make(OwnershipAdoptionRegistry::class)->register('fixture', OwnershipSubjectAdapter::class);
         if (! $this->hasRetainedOwnershipSchema()) {
             foreach (glob(__DIR__.'/../database/migrations/*.php') ?: [] as $path) {

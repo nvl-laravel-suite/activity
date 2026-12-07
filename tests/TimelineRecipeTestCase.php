@@ -27,11 +27,17 @@ abstract class TimelineRecipeTestCase extends TestCase
         ];
     }
 
-    /** Comments and Mail Notifications add tables, so never reuse a schema another test case migrated without them. */
+    /**
+     * Comments, Mail Notifications and the host fixtures add tables, so never reuse a schema another test case
+     * migrated without them, nor leave them behind on a persistent database for a later test case.
+     */
     protected function beforeRefreshingDatabase(): void
     {
         RefreshDatabaseState::$migrated = false;
         RefreshDatabaseState::$inMemoryConnections = [];
+        $this->beforeApplicationDestroyed(static function (): void {
+            RefreshDatabaseState::$migrated = false;
+        });
     }
 
     /** Create the host-owned tables: the timeline subject, the actor and a mail log with its own category column. */

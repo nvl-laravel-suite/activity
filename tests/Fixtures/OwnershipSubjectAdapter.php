@@ -10,19 +10,21 @@ use Nvl\Ownership\ValueObjects\OwnershipAdoptionPlan;
 use Nvl\Ownership\ValueObjects\OwnershipBackfillResult;
 use Nvl\Ownership\ValueObjects\OwnershipVerification;
 
-/** Activates empty host-owned subject storage through actual partition constraints. */
+/** Activates empty host-owned subject storage, hard- and soft-deleting, through actual partition constraints. */
 final readonly class OwnershipSubjectAdapter implements OwnershipAdoptionAdapter
 {
     public function __construct(private OwnershipSchema $schema) {}
 
     public function resources(): array
     {
-        return ['fixture.subjects'];
+        return ['fixture.subjects', 'fixture.trashable_subjects'];
     }
 
     public function prepare(OwnershipAdoptionPlan $plan): void
     {
-        $this->schema->prepare('fixture.subjects');
+        foreach ($this->resources() as $resource) {
+            $this->schema->prepare($resource);
+        }
     }
 
     public function backfill(OwnershipAdoptionPlan $plan, ?string $cursor, int $limit): OwnershipBackfillResult
@@ -32,13 +34,17 @@ final readonly class OwnershipSubjectAdapter implements OwnershipAdoptionAdapter
 
     public function verify(OwnershipAdoptionPlan $plan): OwnershipVerification
     {
-        $this->schema->verify('fixture.subjects');
+        foreach ($this->resources() as $resource) {
+            $this->schema->verify($resource);
+        }
 
         return new OwnershipVerification([]);
     }
 
     public function activate(OwnershipAdoptionPlan $plan): void
     {
-        $this->schema->constrain('fixture.subjects');
+        foreach ($this->resources() as $resource) {
+            $this->schema->constrain($resource);
+        }
     }
 }

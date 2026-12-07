@@ -205,6 +205,9 @@ return [
             'schedule_disabled' => 'Automatic system retention is disabled.',
             'schedule_enabled' => 'Automatic system retention is enabled at :time.',
             'schedule_invalid' => 'Enabled retention scheduling requires a valid HH:MM time and positive system retention days.',
+            'schedule_ownership_unsupported' => 'Automatic system retention cannot run while Ownership captures activity facts: the scheduled command has no owner scope and always fails. Disable retention.schedule.enabled and dispatch retention from reviewed per-owner scopes.',
+            'capture_connection_shared' => 'No automatically captured owned model writes on a different connection from Activity.',
+            'capture_connection_separate' => 'With Ownership enabled, automatic capture of an owned model requires Activity storage on the model connection; Ownership refuses writes spanning separate connections for: :models.',
         ],
     ],
     'console' => [

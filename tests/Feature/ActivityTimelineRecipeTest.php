@@ -122,12 +122,14 @@ test('no hidden comments, recipients or provider data leak', function (): void {
     $rows = recipeTimeline($this->subject, $sources);
     $public = recipeTimeline(new ActivitySubjectReference($this->subject->getMorphClass(), 1), [new CommentsTimelineSource(PublicActor::Anonymous, publicOnly: true)]);
     $payload = json_encode($rows->map(fn (Model $row): array => $row->getAttributes())->all(), JSON_THROW_ON_ERROR);
+    $mailRow = $rows->first(fn (Model $row): bool => $row instanceof MailNotification);
+    expect($mailRow)->toBeInstanceOf(MailNotification::class);
 
     expect($rows->filter(fn (Model $row): bool => $row instanceof Comment)->map(fn (Model $row): string|int => $row->getKey())->values()->all())->toBe([$visible->id])
         ->and($rows->filter(fn (Model $row): bool => $row instanceof MailNotification)->map(fn (Model $row): string|int => $row->getKey())->values()->all())->toBe([$mail->id])
         ->and($rows->filter(fn (Model $row): bool => $row instanceof TestHostMailLog)->map(fn (Model $row): string|int => $row->getKey())->values()->all())->toBe([$hostMail->id])
         ->and($public->map(fn (Model $row): string|int => $row->getKey())->values()->all())->toBe([$visible->id])
-        ->and($rows->first(fn (Model $row): bool => $row instanceof MailNotification)->getAttributes())
+        ->and([...$mailRow->getAttributes(), 'created_at' => $mailRow->created_at->format('Y-m-d H:i:s')])
         ->toBe(['id' => $mail->id, 'created_at' => RECIPE_TIME, 'status' => 'delivered', 'message_category' => 'order.receipt']);
     foreach (['Private note', 'Pending note', 'Deleted note', 'Other target note', 'secret'] as $hidden) {
         expect($payload)->not->toContain($hidden);
