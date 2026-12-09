@@ -11,6 +11,7 @@
                 "queue.name",
                 "reads.include_soft_deleted_subjects",
                 "retention.schedule.enabled",
+                "stores",
                 "tables.log"
             ],
             "advanced": [

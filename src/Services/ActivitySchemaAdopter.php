@@ -7,11 +7,10 @@ namespace Nvl\Activity\Services;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Connection;
 use LogicException;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Support\Enums\SystemActor;
 
 /**
- * Reviews and completes an existing unowned Spatie v5 audit table in place.
+ * Reviews and completes an existing Spatie v5 audit table in place.
  *
  * @api
  *
@@ -21,9 +20,9 @@ final readonly class ActivitySchemaAdopter
 {
     private ActivitySchemaInspector $schema;
 
-    public function __construct(ActivityAccess $access, ActivityOwnershipGuard $ownership)
+    public function __construct(ActivityAccess $access)
     {
-        $this->schema = new ActivitySchemaInspector($access, $ownership);
+        $this->schema = new ActivitySchemaInspector($access);
     }
 
     /** @return Plan Read-only review of the configured Activity table and its historical rows. */

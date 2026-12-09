@@ -34,6 +34,7 @@ Search for the relevant fully qualified service or contract and read only its ma
 - `Nvl\Activity\Services\ActivityRecorder`
 - `Nvl\Activity\Services\ActivityRelationLoader`
 - `Nvl\Activity\Services\ActivitySchemaAdopter`
+- `Nvl\Activity\Services\ActivityStoreRegistry`
 - `Nvl\Activity\Services\HeadlineRenderer`
 - `Nvl\Activity\Services\LabelResolver`
 - `Nvl\Activity\Services\MappingRegistry`
@@ -44,6 +45,8 @@ Search for the relevant fully qualified service or contract and read only its ma
 - `Nvl\Activity\Support\ActivityEventPolicy`
 - `Nvl\Activity\Support\ActivityPurgeCriteria`
 - `Nvl\Activity\Support\ActivityRecordEnvelope`
+- `Nvl\Activity\Support\ActivitySchema`
+- `Nvl\Activity\Support\ActivityStoreDefinition`
 - `Nvl\Activity\Support\ActivitySubjectReference`
 - `Nvl\Activity\Traits\HasModelActivity`
 
@@ -216,12 +219,9 @@ public static function tryFrom(string|int $value): ?static
 ## Nvl\Activity\Events\ActivityLogPurgeQueued
 
 ```text
-final class Nvl\Activity\Events\ActivityLogPurgeQueued implements Nvl\Support\Contracts\DomainEvent, Nvl\Support\Ownership\Contracts\OwnershipQueuedJob
+final class Nvl\Activity\Events\ActivityLogPurgeQueued implements Nvl\Support\Contracts\DomainEvent
 public function __construct(int $days, bool $systemOnly, bool $includeImportant=false, int $schemaVersion=1): mixed
-public final function ownershipJobEnvelope(): Nvl\Support\Ownership\ValueObjects\OwnershipJobEnvelope
-public final function ownershipLockKey(string $identity): string
 public function schemaVersion(): int
-public final function uniqueId(): string
 public readonly int $days
 public readonly bool $includeImportant
 public readonly int $schemaVersion
@@ -397,44 +397,28 @@ public function translationParameters(): array
 ## Nvl\Activity\Models\ActivityLog
 
 ```text
-class Nvl\Activity\Models\ActivityLog extends Illuminate\Database\Eloquent\Model implements Nvl\Support\Ownership\Contracts\Ownable
+class Nvl\Activity\Models\ActivityLog extends Illuminate\Database\Eloquent\Model
 public const string DEFAULT_TABLE=\Nvl\Activity\Definitions\Tables\ActivityTables::ActivityLog
+public function activityStore(): string
 public function causer(): Illuminate\Database\Eloquent\Relations\MorphTo
-@return ActivityMorphTo<$this>
-resolved @return Nvl\Activity\Ownership\ActivityMorphTo<$this>
-public function delete(): mixed
-@return ($this is Pivot ? (bool | int | null) : (bool | null))
-resolved @return ($this is Illuminate\Database\Eloquent\Relations\Pivot ? (bool | int | null) : (bool | null))
-public static function forDisplay(): Nvl\Activity\Builders\ActivityLogBuilder
-public static function forSubjectTimeline(string $subjectType, string|int|array $subjectId): Nvl\Activity\Builders\ActivityLogBuilder
+@return MorphTo<Model, $this>
+resolved @return Illuminate\Database\Eloquent\Relations\MorphTo<Illuminate\Database\Eloquent\Model, $this>
+public static function forDisplay(?string $store=null): Nvl\Activity\Builders\ActivityLogBuilder
+public static function forStore(string $store): Nvl\Activity\Builders\ActivityLogBuilder
+public static function forSubjectTimeline(string $subjectType, string|int|array $subjectId, ?string $store=null): Nvl\Activity\Builders\ActivityLogBuilder
 @param (string | int | list<(string | int)>) $subjectId
-public function fresh(mixed $with=[]): ?static
-@param (array<array-key, mixed> | string) $with
 public function freshTimestamp(): Illuminate\Support\Carbon
 public function getConnectionName(): ?string
 public function getDates(): array
 @return list<string>
-#[Override()]
-public function getRelationValue(mixed $key): mixed
 public function getTable(): string
 public function newEloquentBuilder(mixed $query): Nvl\Activity\Builders\ActivityLogBuilder
 @param QueryBuilder $query
 resolved @param Illuminate\Database\Query\Builder $query
-public function newQueryForRestoration(mixed $ids): Illuminate\Database\Eloquent\Builder
-@param (int | string | array<array-key, (int | string)>) $ids
-@return Builder<static>
-resolved @return Illuminate\Database\Eloquent\Builder<Nvl\Activity\Models\ActivityLog>
-public static function ownershipDefinition(): Nvl\Support\Ownership\ValueObjects\OwnershipDefinition
-public function refresh(): static
-public function refreshForUpdate(): static
-public function save(array $options=[]): bool
-@param array<string, mixed> $options
 public function semanticEvent(): string
-#[Override()]
-public function setRelation(mixed $relation, mixed $value): mixed
 public function subject(): Illuminate\Database\Eloquent\Relations\MorphTo
-@return ActivityMorphTo<$this>
-resolved @return Nvl\Activity\Ownership\ActivityMorphTo<$this>
+@return MorphTo<Model, $this>
+resolved @return Illuminate\Database\Eloquent\Relations\MorphTo<Illuminate\Database\Eloquent\Model, $this>
 public mixed $incrementing=false
 @var bool
 @method static ActivityLogBuilder query()
@@ -450,8 +434,6 @@ resolved @property (Illuminate\Support\Carbon | null) $created_at
 @property (string | null) $event
 @property string $id
 @property (string | null) $log_name
-@property (string | null) $owner_reference
-@property string $owner_scope_key
 @property (Collection<(int | string), mixed> | null) $properties
 resolved @property (Illuminate\Support\Collection<(int | string), mixed> | null) $properties
 @property (string | null) $subject_id
@@ -517,7 +499,7 @@ public function register(Nvl\Activity\Support\ActivityEventPolicy $policy): void
 
 ```text
 final readonly class Nvl\Activity\Services\ActivityPurgeDispatcher
-public function __construct(Nvl\Support\Ownership\Contracts\OwnershipContext $ownership, Nvl\Support\Ownership\Contracts\OwnershipBoundary $boundary, Nvl\Activity\Services\ActivityAccess $access, Nvl\Support\Events\DomainEventDispatcher $events): mixed
+public function __construct(Nvl\Activity\Services\ActivityAccess $access, Nvl\Support\Events\DomainEventDispatcher $events, Nvl\Activity\Services\ActivityStoreRegistry $stores): mixed
 public function count(Nvl\Activity\Support\ActivityPurgeCriteria $criteria, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor): int
 public function dispatch(Nvl\Activity\Support\ActivityPurgeCriteria $criteria, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor): int
 ```
@@ -526,21 +508,21 @@ public function dispatch(Nvl\Activity\Support\ActivityPurgeCriteria $criteria, I
 
 ```text
 final readonly class Nvl\Activity\Services\ActivityReader
-public function __construct(Nvl\Activity\Ownership\ActivityOwnershipGuard $ownership, Nvl\Activity\Services\ActivityAccess $access, Nvl\Activity\Services\ActivityRelationLoader $relations, Nvl\Activity\Services\TimelineFilter $timelineFilter, Nvl\Activity\Support\ModelKeyIdentifierValidator $modelKeyIdentifierValidator, Nvl\Activity\Services\ActivityPolicyRegistry $policies): mixed
-public function causers(Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, ?string $search=null, int $limit=10): Illuminate\Database\Eloquent\Collection
+public function __construct(Nvl\Activity\Services\ActivityAccess $access, Nvl\Activity\Services\ActivityRelationLoader $relations, Nvl\Activity\Services\TimelineFilter $timelineFilter, Nvl\Activity\Support\ModelKeyIdentifierValidator $modelKeyIdentifierValidator, Nvl\Activity\Services\ActivityPolicyRegistry $policies, Nvl\Activity\Services\ActivityStoreRegistry $stores): mixed
+public function causers(Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, ?string $search=null, int $limit=10, ?string $store=null): Illuminate\Database\Eloquent\Collection
 @return EloquentCollection<int, Model>
 resolved @return Illuminate\Database\Eloquent\Collection<int, Illuminate\Database\Eloquent\Model>
 public function cursor(array $filters, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, ?string $cursor=null): array
 @param array<string, mixed> $filters
 @return array{items: EloquentCollection<int, ActivityLog>, next_cursor: ?string}
 resolved @return array{items: Illuminate\Database\Eloquent\Collection<int, Nvl\Activity\Models\ActivityLog>, next_cursor: ?string}
-public function find(string $id, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor): ?Nvl\Activity\Models\ActivityLog
+public function find(string $id, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, ?string $store=null): ?Nvl\Activity\Models\ActivityLog
 public function paginate(array $filters, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor): Illuminate\Pagination\LengthAwarePaginator
-@param array{search?: (string | null), event?: (string | null), events?: list<string>, causer_id?: (string | int | null), subject_type?: (string | null), subject_id?: (string | int | null), subjects?: list<ActivitySubjectReference>, subject_or_causer?: ActivitySubjectReference, created_at_from?: (DateTimeInterface | string | null), created_at_to?: (DateTimeInterface | string | null), per_page?: int, page?: int} $filters
-resolved @param array{search?: (string | null), event?: (string | null), events?: list<string>, causer_id?: (string | int | null), subject_type?: (string | null), subject_id?: (string | int | null), subjects?: list<Nvl\Activity\Support\ActivitySubjectReference>, subject_or_causer?: Nvl\Activity\Support\ActivitySubjectReference, created_at_from?: (DateTimeInterface | string | null), created_at_to?: (DateTimeInterface | string | null), per_page?: int, page?: int} $filters
+@param array{store?: (string | null), search?: (string | null), event?: (string | null), events?: list<string>, causer_id?: (string | int | null), subject_type?: (string | null), subject_id?: (string | int | null), subjects?: list<ActivitySubjectReference>, subject_or_causer?: ActivitySubjectReference, created_at_from?: (DateTimeInterface | string | null), created_at_to?: (DateTimeInterface | string | null), per_page?: int, page?: int} $filters
+resolved @param array{store?: (string | null), search?: (string | null), event?: (string | null), events?: list<string>, causer_id?: (string | int | null), subject_type?: (string | null), subject_id?: (string | int | null), subjects?: list<Nvl\Activity\Support\ActivitySubjectReference>, subject_or_causer?: Nvl\Activity\Support\ActivitySubjectReference, created_at_from?: (DateTimeInterface | string | null), created_at_to?: (DateTimeInterface | string | null), per_page?: int, page?: int} $filters
 @return LengthAwarePaginator<int, ActivityLog>
 resolved @return Illuminate\Pagination\LengthAwarePaginator<int, Nvl\Activity\Models\ActivityLog>
-public function timeline(Illuminate\Database\Eloquent\Model|Nvl\Activity\Support\ActivitySubjectReference $subject, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, int $limit=100, array $sources=[]): Illuminate\Support\Collection
+public function timeline(Illuminate\Database\Eloquent\Model|Nvl\Activity\Support\ActivitySubjectReference $subject, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, int $limit=100, array $sources=[], ?string $store=null): Illuminate\Support\Collection
 @template TModel of Model
 resolved @template TModel of Illuminate\Database\Eloquent\Model
 @param list<ActivityTimelineSource<TModel>> $sources
@@ -554,7 +536,7 @@ template Nvl\Activity\Services\ActivityReader::TModel of Illuminate\Database\Elo
 
 ```text
 final class Nvl\Activity\Services\ActivityRecorder
-public function __construct(Nvl\Activity\Ownership\ActivityOwnershipGuard $ownership, Nvl\Activity\Services\ActivityAccess $access, Nvl\Activity\Services\ActivityPolicyRegistry $policies): mixed
+public function __construct(Nvl\Activity\Services\ActivityAccess $access, Nvl\Activity\Services\ActivityPolicyRegistry $policies, Nvl\Activity\Services\ActivityStoreRegistry $stores): mixed
 public function record(array $entry, Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor): Nvl\Activity\Models\ActivityLog
 @param array<string, mixed> $entry
 public function recordEnvelope(Nvl\Activity\Support\ActivityRecordEnvelope $envelope): Nvl\Activity\Models\ActivityLog
@@ -564,7 +546,7 @@ public function recordEnvelope(Nvl\Activity\Support\ActivityRecordEnvelope $enve
 
 ```text
 final class Nvl\Activity\Services\ActivityRelationLoader
-public function __construct(Nvl\Activity\Support\ModelKeyIdentifierValidator $modelKeyIdentifierValidator, Nvl\Activity\Ownership\ActivityOwnershipGuard $ownership): mixed
+public function __construct(Nvl\Activity\Support\ModelKeyIdentifierValidator $modelKeyIdentifierValidator): mixed
 public function load(Illuminate\Database\Eloquent\Collection $activities): void
 @param EloquentCollection<int, ActivityLog> $activities
 resolved @param Illuminate\Database\Eloquent\Collection<int, Nvl\Activity\Models\ActivityLog> $activities
@@ -574,7 +556,7 @@ resolved @param Illuminate\Database\Eloquent\Collection<int, Nvl\Activity\Models
 
 ```text
 final readonly class Nvl\Activity\Services\ActivitySchemaAdopter
-public function __construct(Nvl\Activity\Services\ActivityAccess $access, Nvl\Activity\Ownership\ActivityOwnershipGuard $ownership): mixed
+public function __construct(Nvl\Activity\Services\ActivityAccess $access): mixed
 public function apply(Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, string $fingerprint): array
 @return Plan
 resolved @return array{table: string, fingerprint: string, rows: int, add_batch_uuid: bool, widen_timestamps: list<string>, widen_morph_ids: list<string>, missing_indexes: array<string, list<string>>, conflicts: list<string>, ready: bool}
@@ -584,6 +566,34 @@ resolved @return array{table: string, fingerprint: string, rows: int, add_batch_
 public function verify(Illuminate\Contracts\Auth\Authenticatable|Nvl\Support\Enums\SystemActor $actor, string $fingerprint): array
 @return Plan
 resolved @return array{table: string, fingerprint: string, rows: int, add_batch_uuid: bool, widen_timestamps: list<string>, widen_morph_ids: list<string>, missing_indexes: array<string, list<string>>, conflicts: list<string>, ready: bool}
+```
+
+## Nvl\Activity\Services\ActivityStoreRegistry
+
+```text
+final class Nvl\Activity\Services\ActivityStoreRegistry
+public const string DEFAULT_STORE="default"
+public function __construct(Illuminate\Contracts\Config\Repository $configuration): mixed
+public function all(): array
+@return array<string, ActivityStoreDefinition>
+resolved @return array<string, Nvl\Activity\Support\ActivityStoreDefinition>
+public function defaultStore(): Nvl\Activity\Support\ActivityStoreDefinition
+public function get(string $name): Nvl\Activity\Support\ActivityStoreDefinition
+public function has(string $name): bool
+public function isMultiStore(): bool
+public function names(): array
+@return list<string>
+public function newInstance(string $store=self::DEFAULT_STORE): Nvl\Activity\Models\ActivityLog
+public function query(string $store=self::DEFAULT_STORE): Nvl\Activity\Builders\ActivityLogBuilder
+public function register(Nvl\Activity\Support\ActivityStoreDefinition $store): void
+public function resolveForModel(Illuminate\Database\Eloquent\Model|string $model): string
+@param (Model | class-string<Model>) $model
+resolved @param (Illuminate\Database\Eloquent\Model | class-string<Illuminate\Database\Eloquent\Model>) $model
+public function resolveForSubject(Illuminate\Database\Eloquent\Model|Nvl\Activity\Support\ActivitySubjectReference|null $subject): string
+public function resolveForSubjectTypes(array $subjectTypes): array
+@param list<string> $subjectTypes
+@return list<string>
+public function storeNameForActivity(Nvl\Activity\Models\ActivityLog $activity): string
 ```
 
 ## Nvl\Activity\Services\HeadlineRenderer
@@ -757,7 +767,7 @@ public readonly ?array $subjectTypes
 
 ```text
 final readonly class Nvl\Activity\Support\ActivityPurgeCriteria
-public function __construct(?int $days=null, ?string $before=null, ?string $after=null, bool $systemOnly=false, bool $includeImportant=false, array $events=[], array $logNames=[], array $subjectTypes=[], array $subjectIds=[], array $causerTypes=[], array $causerIds=[]): mixed
+public function __construct(?int $days=null, ?string $before=null, ?string $after=null, bool $systemOnly=false, bool $includeImportant=false, array $events=[], array $logNames=[], array $subjectTypes=[], array $subjectIds=[], array $causerTypes=[], array $causerIds=[], ?string $store=null): mixed
 @param list<string> $events
 @param list<string> $logNames
 @param list<string> $subjectTypes
@@ -785,6 +795,7 @@ public readonly array $events
 public readonly bool $includeImportant
 public readonly array $logNames
 @param list<string> $logNames
+public readonly ?string $store
 public readonly array $subjectIds
 @param list<string> $subjectIds
 public readonly array $subjectTypes
@@ -796,14 +807,14 @@ public readonly bool $systemOnly
 
 ```text
 final readonly class Nvl\Activity\Support\ActivityRecordEnvelope
-public function __construct(string $id, Nvl\Activity\Support\ActivitySubjectReference $subject, ?Nvl\Activity\Support\ActivityCauserReference $causer, string $event, string $logName, Carbon\CarbonImmutable $occurredAt, array $context=[], ?array $attributes=null, ?array $old=null, ?string $scalarActorId=null): mixed
+public function __construct(string $id, Nvl\Activity\Support\ActivitySubjectReference $subject, ?Nvl\Activity\Support\ActivityCauserReference $causer, string $event, string $logName, Carbon\CarbonImmutable $occurredAt, array $context=[], ?array $attributes=null, ?array $old=null, ?string $scalarActorId=null, ?string $store=null): mixed
 @param array<string, mixed> $context
 @param (array<string, mixed> | null) $attributes
 @param (array<string, mixed> | null) $old
 public static function fromArray(array $payload): self
 @param array<string, mixed> $payload
 public function toArray(): array
-@return array{id: string, subject: array{type: string, id: (string | int)}, causer: (array{type: string, id: (string | int)} | null), event: string, logName: string, occurredAt: string, context: array<string, mixed>, attributes: (array<string, mixed> | null), old: (array<string, mixed> | null), scalarActorId: (string | null)}
+@return array{id: string, subject: array{type: string, id: (string | int)}, causer: (array{type: string, id: (string | int)} | null), event: string, logName: string, occurredAt: string, context: array<string, mixed>, attributes: (array<string, mixed> | null), old: (array<string, mixed> | null), scalarActorId: (string | null), store?: string}
 public readonly ?array $attributes
 @param (array<string, mixed> | null) $attributes
 public readonly ?Nvl\Activity\Support\ActivityCauserReference $causer
@@ -816,7 +827,30 @@ public readonly Carbon\CarbonImmutable $occurredAt
 public readonly ?array $old
 @param (array<string, mixed> | null) $old
 public readonly ?string $scalarActorId
+public readonly ?string $store
 public readonly Nvl\Activity\Support\ActivitySubjectReference $subject
+```
+
+## Nvl\Activity\Support\ActivitySchema
+
+```text
+final class Nvl\Activity\Support\ActivitySchema
+public static function assertSafeTableName(string $table): void
+public static function create(string $table, ?string $connection=null): void
+public static function define(Illuminate\Database\Schema\Blueprint $blueprint, ?string $driver=null, ?string $tableName=null): void
+public static function ensureNewestFirstIndex(Illuminate\Database\Schema\Builder $schema, string $table): void
+public static function newestFirstIndexName(string $table): string
+```
+
+## Nvl\Activity\Support\ActivityStoreDefinition
+
+```text
+final readonly class Nvl\Activity\Support\ActivityStoreDefinition
+public function __construct(string $name, string $table, ?string $connection=null, ?int $retentionDays=null): mixed
+public readonly ?string $connection
+public readonly string $name
+public readonly ?int $retentionDays
+public readonly string $table
 ```
 
 ## Nvl\Activity\Support\ActivitySubjectReference
@@ -837,4 +871,5 @@ resolved @mixin Illuminate\Database\Eloquent\Model
 public function activitiesAsSubject(): Illuminate\Database\Eloquent\Relations\MorphMany
 @return MorphMany<ActivityLog, $this>
 resolved @return Illuminate\Database\Eloquent\Relations\MorphMany<Nvl\Activity\Models\ActivityLog, $this>
+public static function activityLogStore(): string
 ```

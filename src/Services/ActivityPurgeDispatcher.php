@@ -11,46 +11,46 @@ use Nvl\Activity\Support\ActivityPurgeCriteria;
 use Nvl\Support\Enums\SystemActor;
 use Nvl\Support\Events\ConnectionCommitCallbacks;
 use Nvl\Support\Events\DomainEventDispatcher;
-use Nvl\Support\Ownership\Contracts\OwnershipBoundary;
-use Nvl\Support\Ownership\Contracts\OwnershipContext;
-use Nvl\Support\Ownership\ValueObjects\OwnershipJobEnvelope;
 
 /**
- * Schedules recoverable retention work in exactly the current admitted scope.
+ * Schedules recoverable retention work.
  *
  * @api
  */
 final readonly class ActivityPurgeDispatcher
 {
     public function __construct(
-        private OwnershipContext $ownership,
-        private OwnershipBoundary $boundary,
         private ActivityAccess $access,
         private DomainEventDispatcher $events,
+        private ActivityStoreRegistry $stores,
     ) {}
 
-    /** Dispatch after the actual Activity connection's outer commit; rollback cancels delivery. */
+    /** Dispatch after each target Activity store connection's outer commit; rollback cancels delivery. */
     public function dispatch(ActivityPurgeCriteria $criteria, Authenticatable|SystemActor $actor): int
     {
         $this->access->authorize($actor, 'purge');
-        $this->boundary->attributes('activity.events');
-        OwnershipJobEnvelope::capture($this->ownership);
-        $job = new PurgeActivityLogsJob($criteria->days ?? 0, $criteria->systemOnly, $criteria);
-        $job->beforeCommit();
-        $connection = (ActivityModelRegistry::newInstance())->getConnection();
-        app(ConnectionCommitCallbacks::class)->afterCommit($connection, static function () use ($job): void {
-            dispatch($job);
-        });
-        $this->events->dispatch(new ActivityLogPurgeQueued($criteria->days ?? 0, $criteria->systemOnly, $criteria->includeImportant), $connection);
+        $targetStores = $criteria->store !== null
+            ? [$this->stores->get($criteria->store)->name]
+            : $this->stores->names();
 
-        return 1;
+        foreach ($targetStores as $store) {
+            $job = new PurgeActivityLogsJob($criteria->days ?? 0, $criteria->systemOnly, $criteria, store: $store);
+            $job->beforeCommit();
+            $connection = $this->stores->newInstance($store)->getConnection();
+            app(ConnectionCommitCallbacks::class)->afterCommit($connection, static function () use ($job): void {
+                dispatch($job);
+            });
+            $this->events->dispatch(new ActivityLogPurgeQueued($criteria->days ?? 0, $criteria->systemOnly, $criteria->includeImportant), $connection);
+        }
+
+        return count($targetStores);
     }
 
-    /** Count only the same admitted scope that dispatch will capture. */
+    /** Count entries matching the supplied purge criteria. */
     public function count(ActivityPurgeCriteria $criteria, Authenticatable|SystemActor $actor): int
     {
         $this->access->authorize($actor, 'purge');
 
-        return PurgeActivityLogsJob::countPurgeableForCriteria($criteria, $this->boundary);
+        return PurgeActivityLogsJob::countPurgeableForCriteria($criteria);
     }
 }

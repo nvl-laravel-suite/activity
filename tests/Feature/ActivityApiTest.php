@@ -70,8 +70,8 @@ test('native query limits reject invalid types', function (): void {
     expect(fn () => app(ActivityReader::class)->paginate(['per_page' => '20'], SystemActor::Background))->toThrow(InvalidArgumentException::class);
 });
 
-test('native validation rejects ownership assignment through an entry', function (): void {
-    expect(fn () => app(ActivityRecorder::class)->record(['event' => 'reviewed', 'owner_reference' => 'forged'], SystemActor::Background))->toThrow(InvalidArgumentException::class);
+test('native validation rejects unknown protected attributes through an entry', function (): void {
+    expect(fn () => app(ActivityRecorder::class)->record(['event' => 'reviewed', 'forged_field' => 'forged'], SystemActor::Background))->toThrow(InvalidArgumentException::class);
     expect(ActivityLog::query()->count())->toBe(0);
 });
 

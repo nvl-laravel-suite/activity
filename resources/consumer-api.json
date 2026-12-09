@@ -195,10 +195,7 @@
             "file": "src/Events/ActivityLogPurgeQueued.php",
             "methods": [
                 "__construct",
-                "ownershipJobEnvelope",
-                "ownershipLockKey",
-                "schemaVersion",
-                "uniqueId"
+                "schemaVersion"
             ],
             "properties": [
                 "days",
@@ -313,25 +310,18 @@
             "kind": "class",
             "file": "src/Models/ActivityLog.php",
             "methods": [
+                "activityStore",
                 "causer",
-                "delete",
                 "forDisplay",
+                "forStore",
                 "forSubjectTimeline",
-                "fresh",
                 "freshTimestamp",
                 "getConnectionName",
                 "getDates",
-                "getRelationValue",
                 "getTable",
                 "newEloquentBuilder",
-                "newQueryForRestoration",
-                "ownershipDefinition",
                 "query",
-                "refresh",
-                "refreshForUpdate",
-                "save",
                 "semanticEvent",
-                "setRelation",
                 "subject"
             ],
             "properties": [
@@ -345,8 +335,6 @@
                 "id",
                 "incrementing",
                 "log_name",
-                "owner_reference",
-                "owner_scope_key",
                 "properties",
                 "subject_id",
                 "subject_type",
@@ -463,6 +451,30 @@
             ],
             "properties": [],
             "constants": []
+        },
+        "Nvl\\Activity\\Services\\ActivityStoreRegistry": {
+            "kind": "class",
+            "file": "src/Services/ActivityStoreRegistry.php",
+            "methods": [
+                "__construct",
+                "all",
+                "defaultStore",
+                "get",
+                "has",
+                "isMultiStore",
+                "names",
+                "newInstance",
+                "query",
+                "register",
+                "resolveForModel",
+                "resolveForSubject",
+                "resolveForSubjectTypes",
+                "storeNameForActivity"
+            ],
+            "properties": [],
+            "constants": [
+                "DEFAULT_STORE"
+            ]
         },
         "Nvl\\Activity\\Services\\HeadlineRenderer": {
             "kind": "class",
@@ -592,6 +604,7 @@
                 "events",
                 "includeImportant",
                 "logNames",
+                "store",
                 "subjectIds",
                 "subjectTypes",
                 "systemOnly"
@@ -616,7 +629,35 @@
                 "occurredAt",
                 "old",
                 "scalarActorId",
+                "store",
                 "subject"
+            ],
+            "constants": []
+        },
+        "Nvl\\Activity\\Support\\ActivitySchema": {
+            "kind": "class",
+            "file": "src/Support/ActivitySchema.php",
+            "methods": [
+                "assertSafeTableName",
+                "create",
+                "define",
+                "ensureNewestFirstIndex",
+                "newestFirstIndexName"
+            ],
+            "properties": [],
+            "constants": []
+        },
+        "Nvl\\Activity\\Support\\ActivityStoreDefinition": {
+            "kind": "class",
+            "file": "src/Support/ActivityStoreDefinition.php",
+            "methods": [
+                "__construct"
+            ],
+            "properties": [
+                "connection",
+                "name",
+                "retentionDays",
+                "table"
             ],
             "constants": []
         },
@@ -636,7 +677,8 @@
             "kind": "trait",
             "file": "src/Traits/HasModelActivity.php",
             "methods": [
-                "activitiesAsSubject"
+                "activitiesAsSubject",
+                "activityLogStore"
             ],
             "properties": [],
             "constants": []

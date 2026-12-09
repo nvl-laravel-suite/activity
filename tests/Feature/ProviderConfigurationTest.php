@@ -4,16 +4,10 @@ declare(strict_types=1);
 
 use Nvl\Activity\Jobs\PurgeActivityLogsJob;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Providers\ActivityServiceProvider;
 use Nvl\Activity\Services\ActivityDoctor;
 use Nvl\Activity\Services\ActivityPolicyRegistry;
 use Nvl\Activity\Tests\Stubs\TestActivityTimelineSubject;
-
-it('resolves legacy and neutral guard names to one scoped state holder', function (): void {
-    expect(app(ActivityOwnershipGuard::class))
-        ->toBe(app(ActivityOwnershipGuard::class));
-});
 
 test('advertised activity defaults omit retired configuration without runtime readers', function (): void {
     foreach (['name', 'causer_suggestions.type_attribute', 'retention.allowed_purge_options'] as $key) {

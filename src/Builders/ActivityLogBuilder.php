@@ -14,7 +14,6 @@ use Nvl\Activity\Models\ActivityLog;
 use Nvl\Activity\Support\ActivityInstantCast;
 use Nvl\Activity\Support\ActivityPurgeCriteria;
 use Nvl\Activity\Support\ActivitySearch;
-use Nvl\Support\Ownership\Traits\ScopesOwnedBuilderWrites;
 
 /**
  * Dedicated query builder for Activity read concerns.
@@ -23,8 +22,6 @@ use Nvl\Support\Ownership\Traits\ScopesOwnedBuilderWrites;
  */
 final class ActivityLogBuilder extends Builder
 {
-    use ScopesOwnedBuilderWrites;
-
     /**
      * Apply the default newest-first ordering for activity reads, keeping undated legacy rows last.
      *

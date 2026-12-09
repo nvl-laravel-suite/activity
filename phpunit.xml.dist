@@ -16,12 +16,6 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
-        <testsuite name="Tenancy">
-            <directory>tests/Tenancy</directory>
-        </testsuite>
-        <testsuite name="Ownership">
-            <directory>tests/Ownership</directory>
-        </testsuite>
         <testsuite name="Concurrency">
             <directory>tests/Concurrency</directory>
         </testsuite>

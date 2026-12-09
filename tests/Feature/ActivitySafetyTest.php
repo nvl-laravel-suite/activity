@@ -34,7 +34,6 @@ use Nvl\Activity\Support\ActivityPurgeCriteria;
 use Nvl\Activity\Support\ActivitySubjectReference;
 use Nvl\Activity\Tests\Stubs\TestActivityAccount;
 use Nvl\Support\Enums\SystemActor;
-use Nvl\Support\Ownership\Contracts\OwnershipBoundary;
 
 test('the package migration rejects an incompatible existing activity table', function (): void {
     $migration = require dirname(__DIR__, 2).'/database/migrations/2026_07_25_090858_nvl_activity_create_activity_log_table.php';
@@ -312,7 +311,7 @@ test('system retention scheduling requires explicit enablement', function (): vo
         ->and($event->withoutOverlapping)->toBeTrue();
 });
 
-test('without Ownership the doctor accepts a valid retention schedule and a separate Activity connection', function (): void {
+test('the doctor accepts a valid retention schedule and a separate Activity connection', function (): void {
     config()->set('nvl-activity.retention.schedule.enabled', true);
     config()->set('nvl-activity.retention.schedule.time', '03:15');
     config()->set('nvl-activity.retention.system_logs_days', 45);
@@ -321,8 +320,7 @@ test('without Ownership the doctor accepts a valid retention schedule and a sepa
 
     $checks = collect(app(ActivityDoctor::class)->inspect())->keyBy('key');
 
-    expect($checks['retention.schedule']['passed'] ?? null)->toBeTrue()
-        ->and($checks['capture.connection']['passed'] ?? null)->toBeTrue();
+    expect($checks['retention.schedule']['passed'] ?? null)->toBeTrue();
 });
 
 test('system-only retention preserves user-originated audit rows', function (): void {
@@ -401,7 +399,7 @@ test('purge preserves important evidence by default and deletes it only after ex
         'updated_at' => $createdAt,
     ]);
 
-    (new PurgeActivityLogsJob(days: 90))->handle(app(OwnershipBoundary::class));
+    (new PurgeActivityLogsJob(days: 90))->handle();
 
     expect($normal->fresh())->toBeNull()
         ->and($important->fresh())->not->toBeNull()
@@ -415,7 +413,7 @@ test('purge preserves important evidence by default and deletes it only after ex
     (new PurgeActivityLogsJob(
         days: 90,
         criteria: ActivityPurgeCriteria::fromDays(90, includeImportant: true),
-    ))->handle(app(OwnershipBoundary::class));
+    ))->handle();
 
     expect($important->fresh())->toBeNull();
 });
@@ -616,7 +614,7 @@ test('system purge deletes only eligible system-originated rows', function (): v
         'updated_at' => $createdAt,
     ]);
 
-    (new PurgeActivityLogsJob(days: 90, systemOnly: true))->handle(app(OwnershipBoundary::class));
+    (new PurgeActivityLogsJob(days: 90, systemOnly: true))->handle();
 
     expect($system->fresh())->toBeNull()
         ->and($user->fresh())->not->toBeNull();
@@ -635,7 +633,7 @@ test('purge preserves a foreign generic purge lock while deleting eligible activ
     expect($foreignLock->get())->toBeTrue();
 
     try {
-        (new PurgeActivityLogsJob(days: 90, systemOnly: true))->handle(app(OwnershipBoundary::class));
+        (new PurgeActivityLogsJob(days: 90, systemOnly: true))->handle();
         expect($activity->fresh())->toBeNull()
             ->and(Cache::lock('purge', 60)->get())->toBeFalse();
     } finally {
@@ -654,7 +652,7 @@ test('purge lock contention remains retryable beyond the exception limit', funct
         'updated_at' => $createdAt,
     ]);
     $lock = Cache::lock(
-        'nvl:activity:purge:'.hash('sha256', app(OwnershipBoundary::class)->key('activity.events', 'purge')),
+        PurgeActivityLogsJob::lockKey(),
         60,
     );
 
@@ -664,7 +662,7 @@ test('purge lock contention remains retryable beyond the exception limit', funct
         $fakeQueueJob = new FakeJob;
         $fakeQueueJob->attempts = 60;
         $job = (new PurgeActivityLogsJob(days: 90, systemOnly: true))->setJob($fakeQueueJob);
-        $job->handle(app(OwnershipBoundary::class));
+        $job->handle();
 
         expect($activity->fresh())->not->toBeNull()
             ->and($job->attempts())->toBe(60)

@@ -13,13 +13,13 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Nvl\Activity\Builders\ActivityLogBuilder;
 use Nvl\Activity\Contracts\ActivityTimelineSource;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Support\ActivityInstantCast;
 use Nvl\Activity\Support\ActivitySearch;
 use Nvl\Activity\Support\ActivitySubjectReference;
@@ -35,18 +35,18 @@ use ReflectionClass;
 final readonly class ActivityReader
 {
     public function __construct(
-        private ActivityOwnershipGuard $ownership,
         private ActivityAccess $access,
         private ActivityRelationLoader $relations,
         private TimelineFilter $timelineFilter,
         private ModelKeyIdentifierValidator $modelKeyIdentifierValidator,
         private ActivityPolicyRegistry $policies,
+        private ActivityStoreRegistry $stores,
     ) {}
 
     /**
      * All filters use snake_case; null omits an optional predicate. Unknown keys fail.
      *
-     * @param array{search?: string|null,event?:string|null,events?:list<string>,causer_id?:string|int|null,
+     * @param array{store?:string|null,search?: string|null,event?:string|null,events?:list<string>,causer_id?:string|int|null,
      * subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,
      * subject_or_causer?:ActivitySubjectReference,created_at_from?:DateTimeInterface|string|null,
      * created_at_to?:DateTimeInterface|string|null,per_page?:int,page?:int} $filters
@@ -56,18 +56,64 @@ final readonly class ActivityReader
     {
         $filters = $this->filters($filters);
         $this->access->authorize($actor, 'read');
-        $query = $this->indexQuery($filters, $actor);
-        $page = $query->paginate($filters['per_page'], ['*'], 'page', $filters['page']);
-        $this->relations->load(new EloquentCollection($page->items()));
+        $targetStores = $this->targetStores($filters);
 
-        return $page;
+        if (count($targetStores) === 1) {
+            $query = $this->indexQueryForStore($targetStores[0], $filters, $actor);
+            $page = $query->paginate($filters['per_page'], ['*'], 'page', $filters['page']);
+            $this->relations->load(new EloquentCollection($page->items()));
+
+            return $page;
+        }
+
+        $total = 0;
+        foreach ($targetStores as $store) {
+            $total += $this->indexQueryForStore($store, $filters, $actor)->count();
+        }
+
+        $perPage = $filters['per_page'];
+        $currentPage = $filters['page'];
+        $offset = ($currentPage - 1) * $perPage;
+
+        if ($total === 0 || $offset >= $total) {
+            return new LengthAwarePaginator(
+                new EloquentCollection,
+                $total,
+                $perPage,
+                $currentPage,
+                ['path' => Paginator::resolveCurrentPath(), 'pageName' => 'page'],
+            );
+        }
+
+        $needed = $offset + $perPage;
+        $candidates = [];
+        foreach ($targetStores as $store) {
+            foreach ($this->indexQueryForStore($store, $filters, $actor)->limit($needed)->get() as $item) {
+                $candidates[] = ['store' => $store, 'item' => $item];
+            }
+        }
+
+        usort($candidates, fn (array $left, array $right): int => $this->compareNewestFirst($left['item'], $left['store'], $right['item'], $right['store']));
+        $pageItems = new EloquentCollection(array_map(
+            static fn (array $entry): ActivityLog => $entry['item'],
+            array_slice($candidates, $offset, $perPage),
+        ));
+        $this->relations->load($pageItems);
+
+        return new LengthAwarePaginator(
+            $pageItems,
+            $total,
+            $perPage,
+            $currentPage,
+            ['path' => Paginator::resolveCurrentPath(), 'pageName' => 'page'],
+        );
     }
 
-    /** @param array{search?:string|null,event?:string|null,events:list<string>,causer_id?:string|int|null,subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,subject_or_causer?:ActivitySubjectReference,created_at_from?:CarbonImmutable|null,created_at_to?:CarbonImmutable|null,per_page:int,page:int} $filters
+    /** @param array{store?:string|null,search?:string|null,event?:string|null,events:list<string>,causer_id?:string|int|null,subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,subject_or_causer?:ActivitySubjectReference,created_at_from?:CarbonImmutable|null,created_at_to?:CarbonImmutable|null,per_page:int,page:int} $filters
      */
-    private function indexQuery(array $filters, Authenticatable|SystemActor $actor): ActivityLogBuilder
+    private function indexQueryForStore(string $store, array $filters, Authenticatable|SystemActor $actor): ActivityLogBuilder
     {
-        $query = ActivityModelRegistry::query()->newestFirst()->applyIndexFilters($filters);
+        $query = $this->stores->query($store)->newestFirst()->applyIndexFilters($filters);
         $this->policies->visible($query, $actor, $this->access);
         if (isset($filters['subjects'])) {
             $references = $filters['subjects'];
@@ -92,23 +138,29 @@ final readonly class ActivityReader
     }
 
     /** Return an authorized fact or null without disclosing whether a hidden identity exists. */
-    public function find(string $id, Authenticatable|SystemActor $actor): ?ActivityLog
+    public function find(string $id, Authenticatable|SystemActor $actor, ?string $store = null): ?ActivityLog
     {
         $this->access->authorize($actor, 'read');
+        $targetStores = $store !== null ? [$this->stores->get($store)->name] : $this->stores->names();
         if (! Str::isUuid($id)) {
             return null;
         }
-        $query = ActivityModelRegistry::query()->whereKey($id);
-        $this->policies->visible($query, $actor, $this->access);
-        $fact = $query->first();
-        if ($fact !== null) {
-            $this->relations->load(new EloquentCollection([$fact]));
+
+        foreach ($targetStores as $candidateStore) {
+            $query = $this->stores->query($candidateStore)->whereKey($id);
+            $this->policies->visible($query, $actor, $this->access);
+            $fact = $query->first();
+            if ($fact !== null) {
+                $this->relations->load(new EloquentCollection([$fact]));
+
+                return $fact;
+            }
         }
 
-        return $fact;
+        return null;
     }
 
-    /** Opaque keyset pagination preserving the stored timestamp precision and owner/visibility predicates.
+    /** Opaque keyset pagination preserving the stored timestamp precision and visibility predicates.
      * @param  array<string,mixed>  $filters
      * @return array{items:EloquentCollection<int,ActivityLog>,next_cursor:?string}
      */
@@ -119,41 +171,47 @@ final readonly class ActivityReader
         }
         $filters = $this->filters($filters);
         $this->access->authorize($actor, 'read');
-        $query = $this->indexQuery($filters, $actor);
-        if ($cursor !== null) {
-            if (strlen($cursor) > 2048) {
-                throw new InvalidArgumentException('Invalid Activity cursor.');
+        $targetStores = $this->targetStores($filters);
+        $position = $cursor !== null ? $this->decodeCursor($cursor) : null;
+
+        if (count($targetStores) === 1) {
+            $query = $this->indexQueryForStore($targetStores[0], $filters, $actor);
+            if ($position !== null) {
+                $this->applyCursorConstraint($query, $position, $targetStores[0]);
             }
-            $decoded = base64_decode(strtr($cursor, '-_', '+/'), true);
-            try {
-                $position = $decoded === false ? null : json_decode($decoded, true, flags: JSON_THROW_ON_ERROR);
-            } catch (\JsonException) {
-                throw new InvalidArgumentException('Invalid Activity cursor.');
+            $items = $query->limit($filters['per_page'] + 1)->get();
+            $hasMore = $items->count() > $filters['per_page'];
+            if ($hasMore) {
+                $items->pop();
             }
-            if (! is_array($position) || array_keys($position) !== ['created_at', 'id'] || ! is_string($position['id'])
-                || ! Str::isUuid($position['id'])
-                || ($position['created_at'] !== null && (! is_string($position['created_at']) || preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/D', $position['created_at']) !== 1))) {
-                throw new InvalidArgumentException('Invalid Activity cursor.');
-            }
-            $query->where(function (Builder $query) use ($position): void {
-                if ($position['created_at'] === null) {
-                    $query->whereNull('created_at')->where('id', '<', $position['id']);
-                } else {
-                    $query->where('created_at', '<', $position['created_at'])
-                        ->orWhere(fn (Builder $equal) => $equal->where('created_at', $position['created_at'])->where('id', '<', $position['id']))
-                        ->orWhereNull('created_at');
-                }
-            });
+            $last = $items->last();
+            $next = $hasMore && $last !== null ? $this->encodeCursor($last, null) : null;
+            $this->relations->load($items);
+
+            return ['items' => $items, 'next_cursor' => $next];
         }
-        $items = $query->limit($filters['per_page'] + 1)->get();
-        $hasMore = $items->count() > $filters['per_page'];
-        if ($hasMore) {
-            $items->pop();
+
+        $branchLimit = $filters['per_page'] + 1;
+        $candidates = [];
+        foreach ($targetStores as $store) {
+            $query = $this->indexQueryForStore($store, $filters, $actor);
+            if ($position !== null) {
+                $this->applyCursorConstraint($query, $position, $store);
+            }
+            foreach ($query->limit($branchLimit)->get() as $item) {
+                $candidates[] = ['store' => $store, 'item' => $item];
+            }
         }
-        $last = $items->last();
-        $next = $hasMore && $last !== null ? rtrim(strtr(base64_encode(json_encode([
-            'created_at' => $last->getRawOriginal('created_at'), 'id' => $last->id,
-        ], JSON_THROW_ON_ERROR)), '+/', '-_'), '=') : null;
+
+        usort($candidates, fn (array $left, array $right): int => $this->compareNewestFirst($left['item'], $left['store'], $right['item'], $right['store']));
+        $hasMore = count($candidates) > $filters['per_page'];
+        $sliced = array_slice($candidates, 0, $filters['per_page']);
+        $items = new EloquentCollection(array_map(
+            static fn (array $entry): ActivityLog => $entry['item'],
+            $sliced,
+        ));
+        $lastEntry = $sliced !== [] ? $sliced[array_key_last($sliced)] : null;
+        $next = $hasMore && $lastEntry !== null ? $this->encodeCursor($lastEntry['item'], $lastEntry['store']) : null;
         $this->relations->load($items);
 
         return ['items' => $items, 'next_cursor' => $next];
@@ -161,21 +219,19 @@ final readonly class ActivityReader
 
     /**
      * Read at most 1000 visible records, scanning at most 5000 base facts in 100-row batches.
-     * Custom sources supply subject constraints; current owner predicates are added by Activity.
      *
      * @template TModel of Model
      *
      * @param  list<ActivityTimelineSource<TModel>>  $sources
      * @return Collection<int, Model>
      */
-    public function timeline(Model|ActivitySubjectReference $subject, Authenticatable|SystemActor $actor, int $limit = 100, array $sources = []): Collection
+    public function timeline(Model|ActivitySubjectReference $subject, Authenticatable|SystemActor $actor, int $limit = 100, array $sources = [], ?string $store = null): Collection
     {
         if ($limit < 1 || $limit > 1000 || count($sources) > 10) {
             throw new InvalidArgumentException('Activity timelines require 1 to 1000 rows and at most 10 sources.');
         }
         $this->access->authorize($actor, 'timeline', $subject);
         if ($subject instanceof Model) {
-            $this->ownership->assertSubject($subject);
             $identifier = $subject->getKey();
             if (! $subject->exists || (! is_string($identifier) && ! is_int($identifier))) {
                 throw new InvalidArgumentException('Activity timelines require persisted subjects.');
@@ -184,6 +240,9 @@ final readonly class ActivityReader
         } else {
             $reference = $subject;
         }
+        $targetStore = $store !== null
+            ? $this->stores->get($store)->name
+            : $this->stores->resolveForSubject($subject);
         /** @var Collection<int, Model> $rows */
         $rows = new Collection;
         $suppressed = [];
@@ -197,7 +256,7 @@ final readonly class ActivityReader
         $cursor = null;
         $base = new EloquentCollection;
         for ($scanned = 0; $scanned < 5000 && $base->count() < $limit; $scanned += 100) {
-            $query = ActivityModelRegistry::query()->forSubject($reference->type, $reference->id)->newestFirst();
+            $query = $this->stores->query($targetStore)->forSubject($reference->type, $reference->id)->newestFirst();
             $this->policies->visible($query, $actor, $this->access);
             if ($cursor instanceof ActivityLog) {
                 $this->afterCursor($query, $cursor);
@@ -264,9 +323,6 @@ final readonly class ActivityReader
     private function sourceRecords(ActivityTimelineSource $source, Model|ActivitySubjectReference $subject, int $limit): EloquentCollection
     {
         $query = $source->query($subject);
-        if ($this->ownership->enabled()) {
-            $this->ownership->relatedQuery($query);
-        }
         $model = $query->getModel();
         $createdAt = $model->qualifyColumn('created_at');
         $query->reorder();
@@ -311,12 +367,16 @@ final readonly class ActivityReader
 
     /**
      * @param  array<string, mixed>  $filters
-     * @return array{search?:string|null,event?:string|null,events:list<string>,causer_id?:string|int|null,subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,subject_or_causer?:ActivitySubjectReference,created_at_from?:CarbonImmutable|null,created_at_to?:CarbonImmutable|null,per_page:int,page:int}
+     * @return array{store?:string|null,search?:string|null,event?:string|null,events:list<string>,causer_id?:string|int|null,subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,subject_or_causer?:ActivitySubjectReference,created_at_from?:CarbonImmutable|null,created_at_to?:CarbonImmutable|null,per_page:int,page:int}
      */
     private function filters(array $filters): array
     {
-        if (array_diff(array_keys($filters), ['search', 'event', 'events', 'causer_id', 'subject_type', 'subject_id', 'subjects', 'subject_or_causer', 'created_at_from', 'created_at_to', 'per_page', 'page']) !== []) {
+        if (array_diff(array_keys($filters), ['store', 'search', 'event', 'events', 'causer_id', 'subject_type', 'subject_id', 'subjects', 'subject_or_causer', 'created_at_from', 'created_at_to', 'per_page', 'page']) !== []) {
             throw new InvalidArgumentException('Unknown Activity filters.');
+        }
+        $store = $this->optionalText($filters['store'] ?? null);
+        if ($store !== null) {
+            $store = $this->stores->get($store)->name;
         }
         $events = $filters['events'] ?? [];
         if (! is_array($events) || ! array_is_list($events) || count($events) > 100) {
@@ -336,6 +396,7 @@ final readonly class ActivityReader
             throw new InvalidArgumentException('Activity date range is reversed.');
         }
         $result = [
+            'store' => $store,
             'search' => $this->optionalText($filters['search'] ?? null),
             'event' => $this->optionalText($filters['event'] ?? null),
             'events' => $validatedEvents,
@@ -428,10 +489,10 @@ final readonly class ActivityReader
      *
      * @return EloquentCollection<int, Model>
      */
-    public function causers(Authenticatable|SystemActor $actor, ?string $search = null, int $limit = 10): EloquentCollection
+    public function causers(Authenticatable|SystemActor $actor, ?string $search = null, int $limit = 10, ?string $store = null): EloquentCollection
     {
         $this->access->authorize($actor, 'causers');
-        $this->ownership->attributes();
+        $targetStores = $store !== null ? [$this->stores->get($store)->name] : $this->stores->names();
         $resolvedLimit = min(50, max(1, $limit));
         $term = trim(ActivitySearch::validate((string) $search));
 
@@ -443,14 +504,6 @@ final readonly class ActivityReader
         /** @var Model $user */
         $user = new $userClass;
 
-        if ($this->ownership->enabled()) {
-            $guardedUser = $this->ownership->relationModel($userClass, true);
-            if (! $guardedUser instanceof Model) {
-                return new EloquentCollection;
-            }
-            $user = $guardedUser;
-        }
-
         $userTable = $user->getTable();
         $userKey = $user->getKeyName();
         $schema = $user->getConnection()->getSchemaBuilder();
@@ -460,7 +513,7 @@ final readonly class ActivityReader
         }
 
         $searchAttributes = $this->searchAttributes($schema->getColumns($userTable));
-        $searchAttributes = array_values(array_intersect($searchAttributes, $this->ownership->causerColumns($user)));
+        $searchAttributes = array_values(array_intersect($searchAttributes, ActivityRelationLoader::causerColumns($user)));
         $searchKey = $this->searchableKeyValue($user, $term);
 
         if ($term !== '' && $searchAttributes === [] && $searchKey === null) {
@@ -474,16 +527,34 @@ final readonly class ActivityReader
         ));
 
         // Read the newest attributed facts the actor may see through the timestamp index instead of aggregating the whole log.
-        $causerFacts = ActivityModelRegistry::query()
-            ->where('causer_type', $user->getMorphClass())
-            ->whereNotNull('causer_id');
-        $this->policies->visible($causerFacts, $actor, $this->access);
-        $latestCausers = $causerFacts
-            ->newestFirst()
-            ->limit($scanLimit)
-            ->get(['causer_id'])
-            ->unique('causer_id')
-            ->values();
+        if (count($targetStores) === 1) {
+            $causerFacts = $this->stores->query($targetStores[0])
+                ->where('causer_type', $user->getMorphClass())
+                ->whereNotNull('causer_id');
+            $this->policies->visible($causerFacts, $actor, $this->access);
+            $latestCausers = $causerFacts
+                ->newestFirst()
+                ->limit($scanLimit)
+                ->get(['causer_id'])
+                ->unique('causer_id')
+                ->values();
+        } else {
+            $entries = [];
+            foreach ($targetStores as $candidateStore) {
+                $causerFacts = $this->stores->query($candidateStore)
+                    ->where('causer_type', $user->getMorphClass())
+                    ->whereNotNull('causer_id');
+                $this->policies->visible($causerFacts, $actor, $this->access);
+                foreach ($causerFacts->newestFirst()->limit($scanLimit)->get(['id', 'causer_id', 'created_at']) as $fact) {
+                    $entries[] = ['store' => $candidateStore, 'item' => $fact];
+                }
+            }
+            usort($entries, fn (array $left, array $right): int => $this->compareNewestFirst($left['item'], $left['store'], $right['item'], $right['store']));
+            $latestCausers = collect(array_slice($entries, 0, $scanLimit))
+                ->map(static fn (array $entry): ActivityLog => $entry['item'])
+                ->unique('causer_id')
+                ->values();
+        }
 
         if ($latestCausers->isEmpty()) {
             return new EloquentCollection;
@@ -514,12 +585,7 @@ final readonly class ActivityReader
             return new EloquentCollection;
         }
 
-        $usersQuery = $user->newQuery()->select($this->ownership->causerColumns($user));
-
-        if ($this->ownership->enabled() === true) {
-            $usersQuery = $this->ownership->relatedQuery($usersQuery);
-            $usersQuery->select($this->ownership->causerColumns($user));
-        }
+        $usersQuery = $user->newQuery()->select(ActivityRelationLoader::causerColumns($user));
 
         if (in_array(SoftDeletes::class, class_uses_recursive($userClass), true)) {
             $usersQuery->withoutGlobalScope(SoftDeletingScope::class);
@@ -642,5 +708,159 @@ final readonly class ActivityReader
     private function searchableKeyValue(Model $model, string $term): int|string|null
     {
         return $this->modelKeyIdentifierValidator->normalizeIdentifier($model, $term);
+    }
+
+    /**
+     * Resolve the minimal set of registered stores needed to satisfy the supplied filters.
+     *
+     * @param  array{store?:string|null,search?:string|null,event?:string|null,events:list<string>,causer_id?:string|int|null,subject_type?:string|null,subject_id?:string|int|null,subjects?:list<ActivitySubjectReference>,subject_or_causer?:ActivitySubjectReference,created_at_from?:CarbonImmutable|null,created_at_to?:CarbonImmutable|null,per_page:int,page:int}  $filters
+     * @return list<string>
+     */
+    private function targetStores(array $filters): array
+    {
+        if (($filters['store'] ?? null) !== null) {
+            return [$filters['store']];
+        }
+
+        if (! $this->stores->isMultiStore()) {
+            return [ActivityStoreRegistry::DEFAULT_STORE];
+        }
+
+        if (isset($filters['subject_or_causer'])) {
+            return $this->stores->names();
+        }
+
+        if (($filters['subject_type'] ?? null) !== null) {
+            return $this->stores->resolveForSubjectTypes([$filters['subject_type']]);
+        }
+
+        if (isset($filters['subjects'])) {
+            if ($filters['subjects'] === []) {
+                return [ActivityStoreRegistry::DEFAULT_STORE];
+            }
+
+            $types = array_values(array_unique(array_map(
+                static fn (ActivitySubjectReference $reference): string => $reference->type,
+                $filters['subjects'],
+            )));
+
+            return $this->stores->resolveForSubjectTypes($types);
+        }
+
+        return $this->stores->names();
+    }
+
+    /**
+     * Decode and validate an opaque keyset pagination cursor.
+     *
+     * @return array{created_at: ?string, id: string, store: ?string}
+     */
+    private function decodeCursor(string $cursor): array
+    {
+        if (strlen($cursor) > 2048) {
+            throw new InvalidArgumentException('Invalid Activity cursor.');
+        }
+        $decoded = base64_decode(strtr($cursor, '-_', '+/'), true);
+        try {
+            $position = $decoded === false ? null : json_decode($decoded, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new InvalidArgumentException('Invalid Activity cursor.');
+        }
+
+        if (! is_array($position)) {
+            throw new InvalidArgumentException('Invalid Activity cursor.');
+        }
+
+        $keys = array_keys($position);
+        $validKeys = $keys === ['created_at', 'id'] || $keys === ['created_at', 'id', 'store'];
+        $store = $position['store'] ?? null;
+
+        if (! $validKeys
+            || ! is_string($position['id'])
+            || ! Str::isUuid($position['id'])
+            || ($position['created_at'] !== null && (! is_string($position['created_at']) || preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/D', $position['created_at']) !== 1))
+            || ($store !== null && (! is_string($store) || ! $this->stores->has($store)))) {
+            throw new InvalidArgumentException('Invalid Activity cursor.');
+        }
+
+        return [
+            'created_at' => $position['created_at'],
+            'id' => $position['id'],
+            'store' => $store,
+        ];
+    }
+
+    /** Encode an opaque keyset cursor preserving raw timestamp precision and optional store tie-breaker. */
+    private function encodeCursor(ActivityLog $last, ?string $store): string
+    {
+        $payload = [
+            'created_at' => $last->getRawOriginal('created_at'),
+            'id' => $last->id,
+        ];
+        if ($store !== null) {
+            $payload['store'] = $store;
+        }
+
+        return rtrim(strtr(base64_encode(json_encode($payload, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    }
+
+    /**
+     * Apply the keyset cursor predicate to one store's query branch.
+     *
+     * @param  array{created_at: ?string, id: string, store: ?string}  $position
+     */
+    private function applyCursorConstraint(ActivityLogBuilder $query, array $position, string $store): void
+    {
+        $allowEqualId = $position['store'] !== null && strcmp($store, $position['store']) < 0;
+
+        $query->where(function (Builder $query) use ($position, $allowEqualId): void {
+            if ($position['created_at'] === null) {
+                $query->whereNull('created_at')->where(function (Builder $idQuery) use ($position, $allowEqualId): void {
+                    $idQuery->where('id', '<', $position['id']);
+                    if ($allowEqualId) {
+                        $idQuery->orWhere('id', $position['id']);
+                    }
+                });
+            } else {
+                $query->where('created_at', '<', $position['created_at'])
+                    ->orWhere(function (Builder $equal) use ($position, $allowEqualId): void {
+                        $equal->where('created_at', $position['created_at'])
+                            ->where(function (Builder $idQuery) use ($position, $allowEqualId): void {
+                                $idQuery->where('id', '<', $position['id']);
+                                if ($allowEqualId) {
+                                    $idQuery->orWhere('id', $position['id']);
+                                }
+                            });
+                    })
+                    ->orWhereNull('created_at');
+            }
+        });
+    }
+
+    /** Compare two activity rows newest-first (created_at DESC NULLS LAST, id DESC, store DESC). */
+    private function compareNewestFirst(ActivityLog $left, string $leftStore, ActivityLog $right, string $rightStore): int
+    {
+        $leftDate = $left->getRawOriginal('created_at');
+        $rightDate = $right->getRawOriginal('created_at');
+        $leftString = is_string($leftDate) ? $leftDate : null;
+        $rightString = is_string($rightDate) ? $rightDate : null;
+
+        if ($leftString !== $rightString) {
+            if ($leftString === null) {
+                return 1;
+            }
+            if ($rightString === null) {
+                return -1;
+            }
+
+            return strcmp($rightString, $leftString);
+        }
+
+        $idComparison = strcmp((string) $right->id, (string) $left->id);
+        if ($idComparison !== 0) {
+            return $idComparison;
+        }
+
+        return strcmp($rightStore, $leftStore);
     }
 }

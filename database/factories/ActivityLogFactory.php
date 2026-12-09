@@ -6,6 +6,7 @@ namespace Nvl\Activity\Database\Factories;
 
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
 use Nvl\Activity\Models\ActivityLog;
 use Nvl\Activity\Services\ActivityModelRegistry;
 
@@ -24,28 +25,6 @@ final class ActivityLogFactory extends Factory
     public function modelName(): string
     {
         return ActivityModelRegistry::modelClass();
-    }
-
-    /**
-     * Prepare native parent and owner facts after Laravel expands relationships.
-     *
-     * @internal
-     */
-    public function configure(): static
-    {
-        $expandRelationships = true;
-
-        return $this->state(function () use (&$expandRelationships): array {
-            $expandRelationships = $this->expandRelationships;
-
-            return [];
-        })->afterMaking(function (ActivityLog $model) use (&$expandRelationships): void {
-            if (! $expandRelationships) {
-                return;
-            }
-
-            FactoryGuard::root($model, 'activity.events');
-        });
     }
 
     /**
@@ -70,11 +49,16 @@ final class ActivityLogFactory extends Factory
      */
     public function forOwner(Model $owner): static
     {
-        FactoryGuard::parent($owner, ActivityModelRegistry::newInstance());
+        $key = $owner->getKey();
+        if (! $owner->exists || (! is_string($key) && ! is_int($key)) || $key === ''
+            || $owner->getRawOriginal($owner->getKeyName()) !== $key
+            || $owner->getConnection() !== ActivityModelRegistry::newInstance()->getConnection()) {
+            throw new InvalidArgumentException('Factory subjects require unchanged persisted identities on the fixture connection.');
+        }
 
         return $this->state([
             'subject_type' => $owner->getMorphClass(),
-            'subject_id' => (string) FactoryGuard::identifier($owner->getKey()),
+            'subject_id' => (string) $key,
         ]);
     }
 }

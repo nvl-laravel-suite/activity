@@ -10,18 +10,20 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Nvl\Activity\Models\ActivityLog;
 use Nvl\Activity\Services\ActivityCaptureContext;
 use Nvl\Activity\Services\ActivityReader;
 use Nvl\Activity\Services\ActivityRecorder;
 use Nvl\Activity\Services\MappingRegistry;
 use Nvl\Activity\Support\ActivityRecordEnvelope;
+use Nvl\Activity\Support\ActivitySchema;
 use Nvl\Activity\Support\ActivitySubjectReference;
 use Nvl\Activity\Tests\Fixtures\CustomActivityLog;
 use Nvl\Activity\Tests\Stubs\TestActivityMapping;
 use Nvl\Activity\Tests\Stubs\TestActivitySubjectWithHasModelActivity;
+use Nvl\Activity\Tests\Stubs\TestDedicatedStoreSubject;
 use Nvl\Support\Enums\SystemActor;
-use Nvl\Support\Ownership\Exceptions\OwnershipConfigurationInvalid;
 use RuntimeException;
 
 trait ConfiguresActivityModelEnvironment
@@ -96,9 +98,32 @@ it('immutable envelope delivery replays through the selected root', function ():
     $this->assertSame(1, app(ActivityReader::class)->paginate([], SystemActor::Background)->total());
 });
 
+it('dedicated activity stores hydrate the configured replacement activity model', function (): void {
+    ActivitySchema::create('nvl_activity_bookings');
+    Schema::create('activity_dedicated_store_subjects', function (Blueprint $table): void {
+        $table->id();
+        $table->string('name');
+        $table->string('status')->default('open');
+    });
+    config()->set('nvl-activity.stores', [
+        'bookings' => ['table' => 'nvl_activity_bookings'],
+    ]);
+
+    $booking = TestDedicatedStoreSubject::query()->create(['name' => 'Replaced Model Booking', 'status' => 'open']);
+    $written = app(ActivityRecorder::class)->record(['subject' => $booking, 'event' => 'approved'], SystemActor::Background);
+    $fromCursor = app(ActivityReader::class)->cursor(['store' => 'bookings'], SystemActor::Background)['items']->first();
+    $fromRelation = $booking->activitiesAsSubject()->first();
+
+    $this->assertSame(CustomActivityLog::class, $written::class);
+    $this->assertSame(CustomActivityLog::class, $fromCursor::class);
+    $this->assertSame(CustomActivityLog::class, $fromRelation::class);
+    $this->assertSame('bookings', $fromCursor->activityStore());
+    $this->assertSame('bookings', $fromRelation->activityStore());
+});
+
 it('replacement cannot change package storage', function (): void {
     $this->activityModel = ForeignActivityStorage::class;
-    $this->expectException(OwnershipConfigurationInvalid::class);
+    $this->expectException(InvalidArgumentException::class);
     $this->expectExceptionMessage('package-configured table and connection');
     $morphMap = Relation::morphMap();
     Relation::morphMap([], false);
@@ -111,7 +136,7 @@ it('replacement cannot change package storage', function (): void {
 
 it('replacement cannot change native query hooks', function (): void {
     $this->activityModel = UnsafeActivityQuery::class;
-    $this->expectException(OwnershipConfigurationInvalid::class);
+    $this->expectException(InvalidArgumentException::class);
     $this->expectExceptionMessage('canonical query and persistence hooks');
     $morphMap = Relation::morphMap();
     Relation::morphMap([], false);

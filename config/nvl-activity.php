@@ -47,4 +47,5 @@ return [
     ],
     'connection' => null,
     'tables' => ['log' => ActivityTables::ActivityLog],
+    'stores' => [],
 ];

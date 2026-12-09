@@ -6,7 +6,7 @@ description: Use when integrating native Activity recording, explicit model capt
 # NVL Activity
 
 Activity targets PHP 8.4 and Laravel 13, requires Core and has no Spatie Activitylog dependency.
-Optional Ownership supplies admission; DTO/TypeScript libraries and Tenancy are not runtime dependencies.
+DTO/TypeScript libraries are not runtime dependencies; host authorization policies supply admission.
 Consumers own transport, presentation, visual headline segments and domain outboxes.
 
 ## Portable references
@@ -44,7 +44,7 @@ Actor policy governs attribution; execution still needs host permission.
 Bind `ActivityAuthorization`; missing permission decisions deny, including background calls.
 Pass persisted Authenticatable actors or an explicitly authorized `SystemActor::Background`.
 Never infer authority from Request, null, scalar historical attribution or captured source facts.
-Restricted audiences filter SQL before counts/pages; `read_all` overrides only within admitted ownership.
+Restricted audiences filter SQL before counts/pages; `read_all` overrides only within host-authorized visibility.
 Custom timeline sources own subject predicates, permissions and field selection.
 
 ## Preserve immutable facts and transactions

@@ -13,10 +13,8 @@ use Nvl\Activity\Definitions\Tables\ActivityTables;
 use Nvl\Activity\Enums\ActivityDoctorSeverity;
 use Nvl\Activity\Jobs\PurgeActivityLogsJob;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Traits\HasModelActivity;
 use Nvl\Support\Config\PackageOptions;
 use Nvl\Support\Config\PackageStorage;
-use Nvl\Support\Ownership\Services\OwnershipResourceRegistry;
 use Throwable;
 
 /**
@@ -74,6 +72,7 @@ final class ActivityDoctor
 
         return [
             ...$schemaChecks,
+            ...$this->additionalStoreChecks(),
             $this->configurationCheck(),
             $this->migrationOwnershipCheck(),
             $this->activityModelCheck(),
@@ -82,8 +81,105 @@ final class ActivityDoctor
             $this->queueCheck(),
             $this->cacheLockCheck(),
             $this->scheduleCheck(),
-            $this->captureConnectionCheck(),
         ];
+    }
+
+    /**
+     * Inspect configured non-default activity stores and mapped model store bindings.
+     *
+     * @return list<array{key:string,severity:ActivityDoctorSeverity,passed:bool,message:string}>
+     */
+    private function additionalStoreChecks(): array
+    {
+        $registry = app(ActivityStoreRegistry::class);
+
+        try {
+            $stores = $registry->all();
+        } catch (Throwable $exception) {
+            return [$this->check(
+                key: 'stores.configuration',
+                severity: ActivityDoctorSeverity::Error,
+                passed: false,
+                message: $exception->getMessage(),
+            )];
+        }
+
+        $checks = [];
+
+        foreach ($stores as $name => $definition) {
+            if ($name === ActivityStoreRegistry::DEFAULT_STORE) {
+                continue;
+            }
+
+            $prefix = "stores.{$name}";
+            try {
+                $model = $registry->newInstance($name);
+                $connection = $model->getConnection();
+                $schema = $connection->getSchemaBuilder();
+                $driver = $connection->getDriverName();
+                $table = $definition->table;
+                $probe = static fn (): array => [
+                    $schema->hasTable($table),
+                    $schema,
+                    $driver,
+                    $table,
+                ];
+                [$exists, $schema, $driver, $table] = $connection->transactionLevel() > 0
+                    ? $connection->transaction($probe)
+                    : $probe();
+
+                $runStoreChecks = fn (): array => [
+                    $this->prefixedCheck($prefix.'.connection', $this->connectionCheck(true)),
+                    $this->prefixedCheck($prefix.'.table', $this->tableCheck($table, $exists)),
+                    $this->prefixedCheck($prefix.'.columns', $this->columnCheck($schema, $table, $exists)),
+                    $this->prefixedCheck($prefix.'.identifiers', $this->identifierCheck($schema, $table, $exists)),
+                    $this->prefixedCheck($prefix.'.json', $this->jsonCheck($schema, $table, $exists, $driver)),
+                    $this->prefixedCheck($prefix.'.indexes', $this->indexCheck($schema, $table, $exists, $driver)),
+                ];
+                $storeChecks = $connection->transactionLevel() > 0
+                    ? $connection->transaction($runStoreChecks)
+                    : $runStoreChecks();
+                array_push($checks, ...$storeChecks);
+            } catch (Throwable) {
+                $checks[] = $this->prefixedCheck($prefix.'.connection', $this->connectionCheck(false));
+            }
+        }
+
+        $invalidModels = [];
+        foreach (app(MappingRegistry::class)->all() as $modelClass => $_mapping) {
+            if (! is_subclass_of($modelClass, Model::class) || ! method_exists($modelClass, 'activityLogStore')) {
+                continue;
+            }
+            try {
+                $registry->resolveForModel($modelClass);
+            } catch (Throwable) {
+                $invalidModels[] = $modelClass;
+            }
+        }
+
+        if ($invalidModels !== []) {
+            $checks[] = $this->check(
+                key: 'stores.models',
+                severity: ActivityDoctorSeverity::Error,
+                passed: false,
+                message: 'Mapped models reference unregistered activity stores: '.implode(', ', $invalidModels),
+            );
+        }
+
+        return $checks;
+    }
+
+    /**
+     * Clone a schema check with a store-specific diagnostic key.
+     *
+     * @param  array{key:string,severity:ActivityDoctorSeverity,passed:bool,message:string}  $check
+     * @return array{key:string,severity:ActivityDoctorSeverity,passed:bool,message:string}
+     */
+    private function prefixedCheck(string $key, array $check): array
+    {
+        $check['key'] = $key;
+
+        return $check;
     }
 
     /**
@@ -609,15 +705,6 @@ final class ActivityDoctor
             );
         }
 
-        if ($this->ownershipCapturesActivity()) {
-            return $this->check(
-                key: 'retention.schedule',
-                severity: ActivityDoctorSeverity::Error,
-                passed: false,
-                message: $this->translated('schedule_ownership_unsupported'),
-            );
-        }
-
         $time = config('nvl-activity.retention.schedule.time');
         $days = config('nvl-activity.retention.system_logs_days');
         $passed = is_string($time)
@@ -633,61 +720,6 @@ final class ActivityDoctor
                 ? $this->translated('schedule_enabled', ['time' => (string) $time])
                 : $this->translated('schedule_invalid'),
         );
-    }
-
-    /**
-     * Report owned models whose automatic capture Ownership refuses because Activity commits on another connection.
-     *
-     * @return array{key:string,severity:ActivityDoctorSeverity,passed:bool,message:string}
-     */
-    private function captureConnectionCheck(): array
-    {
-        $separate = [];
-        try {
-            if ($this->ownershipCapturesActivity()) {
-                $default = config('database.default');
-                $activity = ActivityModelRegistry::newInstance()->getConnectionName() ?? $default;
-                foreach (array_keys(app(MappingRegistry::class)->all()) as $class) {
-                    if (is_a($class, Model::class, true)
-                        && in_array(HasModelActivity::class, class_uses_recursive($class), true)
-                        && $this->ownedModel($class)
-                        && ((new $class)->getConnectionName() ?? $default) !== $activity) {
-                        $separate[] = $class;
-                    }
-                }
-            }
-        } catch (Throwable) {
-            return $this->check('capture.connection', ActivityDoctorSeverity::Error, false, $this->translated('configuration_values_invalid'));
-        }
-
-        return $this->check(
-            key: 'capture.connection',
-            severity: ActivityDoctorSeverity::Error,
-            passed: $separate === [],
-            message: $separate === []
-                ? $this->translated('capture_connection_shared')
-                : $this->translated('capture_connection_separate', ['models' => implode(', ', $separate)]),
-        );
-    }
-
-    /** Report whether Ownership captures Activity facts, so every Activity operation needs an admitted owner scope. */
-    private function ownershipCapturesActivity(): bool
-    {
-        $definition = app(OwnershipResourceRegistry::class)->all()['activity.events'] ?? null;
-
-        return $definition !== null && $definition->ownership->strategy !== 'unscoped';
-    }
-
-    /** Report whether a model class is registered as an owned (not unscoped) Ownership resource. */
-    private function ownedModel(string $class): bool
-    {
-        foreach (app(OwnershipResourceRegistry::class)->all() as $definition) {
-            if ($definition->model === $class) {
-                return $definition->ownership->strategy !== 'unscoped';
-            }
-        }
-
-        return false;
     }
 
     /**

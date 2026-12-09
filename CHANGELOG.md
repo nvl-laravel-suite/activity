@@ -5,6 +5,16 @@ All notable changes to `nvl/activity` are documented here.
 
 ## [Unreleased]
 
+## [8.0.0] - 2026-12-09
+
+### Breaking Changes
+
+- Remove multi-tenant `nvl/ownership` isolation, adoption adapters, and `HasOwnership` model hooks.
+
+### Added
+
+- Add multi-store Activity log support (`ActivityStoreRegistry`, `ActivitySchema`, `ActivityStoreDefinition`, `nvl:activity:make-log`).
+
 ## [7.4.1] - 2026-12-07
 
 ### Fixed

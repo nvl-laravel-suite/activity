@@ -10,7 +10,6 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Support\ModelKeyIdentifierValidator;
 use ReflectionClass;
 
@@ -26,8 +25,22 @@ final class ActivityRelationLoader
      */
     public function __construct(
         private readonly ModelKeyIdentifierValidator $modelKeyIdentifierValidator,
-        private readonly ActivityOwnershipGuard $ownership,
     ) {}
+
+    /**
+     * Return safe display columns available on a causer model table.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public static function causerColumns(Model $model): array
+    {
+        $columns = $model->getConnection()->getSchemaBuilder()->getColumnListing($model->getTable());
+        $allowed = [$model->getKeyName(), 'name', 'email', 'first_name', 'last_name'];
+
+        return array_values(array_intersect(array_values(array_unique($allowed)), $columns));
+    }
 
     /**
      * Load causer and subject relations in type-grouped batches.
@@ -36,12 +49,6 @@ final class ActivityRelationLoader
      */
     public function load(EloquentCollection $activities): void
     {
-        $this->ownership->attributes();
-
-        if ($this->ownership->enabled()) {
-            $this->ownership->synchronizeActivities($activities);
-        }
-
         $this->loadRelation($activities, 'causer', 'causer_type', 'causer_id', includeSoftDeleted: true);
         $this->loadRelation($activities, 'subject', 'subject_type', 'subject_id', includeSoftDeleted: (bool) config('nvl-activity.reads.include_soft_deleted_subjects', false));
     }
@@ -62,7 +69,7 @@ final class ActivityRelationLoader
         $groups = [];
 
         foreach ($activities as $activity) {
-            if (! $this->ownership->enabled() && $activity->relationLoaded($relation)) {
+            if ($activity->relationLoaded($relation)) {
                 continue;
             }
 
@@ -78,7 +85,7 @@ final class ActivityRelationLoader
         }
 
         foreach ($groups as $storedType => $group) {
-            $relatedModel = $this->resolveLoadableModel((string) $storedType, $relation === 'causer');
+            $relatedModel = $this->resolveLoadableModel((string) $storedType);
 
             if (! $relatedModel instanceof Model) {
                 foreach ($group as $activity) {
@@ -132,12 +139,6 @@ final class ActivityRelationLoader
                 );
             }
         }
-
-        if ($this->ownership->enabled()) {
-            foreach ($activities as $activity) {
-                $this->ownership->trustRelation($activity, $relation);
-            }
-        }
     }
 
     /**
@@ -162,12 +163,8 @@ final class ActivityRelationLoader
             SORT_REGULAR,
         )));
 
-        if ($this->ownership->enabled()) {
-            $query = $this->ownership->relatedQuery($query);
-
-        }
         if ($causer) {
-            $query->select($this->ownership->causerColumns($relatedModel));
+            $query->select(self::causerColumns($relatedModel));
         }
 
         if ($includeSoftDeleted && in_array(SoftDeletes::class, class_uses_recursive($relatedModel), true)) {
@@ -190,12 +187,8 @@ final class ActivityRelationLoader
     /**
      * Determine whether a stored morph type resolves to an available Eloquent table.
      */
-    private function resolveLoadableModel(string $storedType, bool $causer): ?Model
+    private function resolveLoadableModel(string $storedType): ?Model
     {
-        if ($this->ownership->enabled()) {
-            return $this->ownership->relationModel($storedType, $causer);
-        }
-
         $modelClass = Relation::getMorphedModel($storedType) ?? $storedType;
 
         if (! class_exists($modelClass) || ! is_subclass_of($modelClass, Model::class)) {

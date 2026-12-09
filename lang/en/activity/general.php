@@ -226,6 +226,7 @@ return [
             'subject_ids' => 'subject ids: :value',
             'causer_types' => 'causer types: :value',
             'causer_ids' => 'causer ids: :value',
+            'store' => 'store: :value',
         ],
         'purge' => [
             'dry_run' => 'Dry run: :count activity log entries would be deleted.',

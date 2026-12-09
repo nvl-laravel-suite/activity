@@ -13,12 +13,12 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use InvalidArgumentException;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Services\ActivityAccess;
 use Nvl\Activity\Services\ActivityCaptureContext;
 use Nvl\Activity\Services\ActivityModelRegistry;
 use Nvl\Activity\Services\ActivityPolicyRegistry;
 use Nvl\Activity\Services\ActivityRecorder;
+use Nvl\Activity\Services\ActivityStoreRegistry;
 use Nvl\Activity\Support\ActivityCauserReference;
 use Nvl\Activity\Support\ActivityMetadata;
 use Nvl\Activity\Support\ActivityRecordEnvelope;
@@ -55,7 +55,7 @@ trait HasModelActivity
             $mapping = ModelActivityMappingResolver::forModel($subject);
             $options = $mapping?->captureOptions();
             if ($options !== null && in_array('deleted', $options->events, true)) {
-                app(ActivityOwnershipGuard::class)->captureDeletingSubject($subject);
+                app(ActivityRecorder::class)->captureDeletingSubject($subject);
             }
         });
         foreach (['created' => 'creating', 'updated' => 'updating', 'deleted' => 'deleting', 'restored' => 'restoring'] as $event => $before) {
@@ -89,6 +89,7 @@ trait HasModelActivity
                 }
                 $actor = app(ActivityCaptureContext::class)->actor();
                 app(ActivityAccess::class)->authorize($actor, 'record', $model);
+                app(ActivityStoreRegistry::class)->resolveForModel($model);
                 app(ActivityPolicyRegistry::class)->get($event)->prepare($model->getMorphClass(), $actor instanceof Model ? $actor->getMorphClass() : null, $actor instanceof SystemActor, $values, $old, []);
                 $model->nativeActivityChanges[$event] = [
                     'attributes' => $values, 'old' => $old,
@@ -104,12 +105,14 @@ trait HasModelActivity
                 }
                 $deletedActor = $changes['deletedActor'];
                 if ($deletedActor !== null) {
-                    app(ActivityOwnershipGuard::class)->consumeDeletingSubject($model);
+                    app(ActivityRecorder::class)->consumeDeletingSubject($model);
+                    $store = app(ActivityStoreRegistry::class)->resolveForModel($model);
                     app(ActivityRecorder::class)->recordEnvelope(new ActivityRecordEnvelope(
                         id: ActivityModelRegistry::newInstance()->newUniqueId(),
                         subject: new ActivitySubjectReference($deletedActor->type, $deletedActor->id), causer: $deletedActor,
                         event: $event, logName: trim($changes['logName']) ?: 'default', occurredAt: CarbonImmutable::now(),
                         attributes: $changes['attributes'], old: $changes['old'],
+                        store: $store === ActivityStoreRegistry::DEFAULT_STORE ? null : $store,
                     ));
 
                     return;
@@ -144,13 +147,12 @@ trait HasModelActivity
         if (! $actor instanceof Model || $actor::class !== $model::class || ! $actor->is($model)) {
             return null;
         }
-        $causer = app(ActivityOwnershipGuard::class)->canonicalCauser($actor);
-        $identifier = $causer->getKey();
+        $identifier = $actor->getKey();
         if (! is_string($identifier) && ! is_int($identifier)) {
             throw new InvalidArgumentException('Activity causers require scalar identities.');
         }
 
-        return new ActivityCauserReference($causer->getMorphClass(), $identifier);
+        return new ActivityCauserReference($actor->getMorphClass(), $identifier);
     }
 
     /** @param list<string> $fields
@@ -194,10 +196,18 @@ trait HasModelActivity
         return is_array($value) ? array_map(self::nativeActivityValue(...), $value) : $value;
     }
 
+    /**
+     * Declare the registered activity store that persists facts for this model.
+     */
+    public static function activityLogStore(): string
+    {
+        return ActivityStoreRegistry::DEFAULT_STORE;
+    }
+
     /** @return MorphMany<ActivityLog,$this> @internal */
     public function activitiesAsSubject(): MorphMany
     {
-        $related = $this->newRelatedInstance(ActivityModelRegistry::modelClass());
+        $related = ActivityStoreRegistry::instance()->newInstance(static::activityLogStore());
 
         return new ActivitySubjectMorphMany($related->newQuery(), $this, $related->qualifyColumn('subject_type'), $related->qualifyColumn('subject_id'), $this->getKeyName());
     }

@@ -22,7 +22,6 @@ use Nvl\Activity\Support\ActivityPurgeCriteria;
 use Nvl\Activity\Support\ActivitySubjectReference;
 use Nvl\Activity\Tests\Stubs\TestActivityUser;
 use Nvl\Support\Enums\SystemActor;
-use Nvl\Support\Ownership\Contracts\OwnershipBoundary;
 
 test('the canonical activity model has no third party model or logger base', function (): void {
     expect(get_parent_class(ActivityLog::class))->toBe(Model::class);
@@ -78,7 +77,7 @@ test('policy retention preserves young forever and unregistered facts', function
     }
     $criteria = ActivityPurgeCriteria::fromDays(1);
     expect(PurgeActivityLogsJob::countPurgeableForCriteria($criteria))->toBe(1);
-    (new PurgeActivityLogsJob(1, criteria: $criteria))->handle(app(OwnershipBoundary::class));
+    (new PurgeActivityLogsJob(1, criteria: $criteria))->handle();
     expect(ActivityLog::query()->count())->toBe(3);
     expect(fn () => ActivityLog::query()->delete())->toThrow(LogicException::class);
 });

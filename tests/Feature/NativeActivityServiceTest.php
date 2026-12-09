@@ -25,7 +25,7 @@ use Nvl\Support\Enums\SystemActor;
 it('exposes a native entry operation and rejects unknown protected fields before storage', function (): void {
     $operation = new ReflectionMethod(ActivityRecorder::class, 'record');
     expect((string) $operation->getParameters()[0]->getType())->toBe('array');
-    expect(fn () => app(ActivityRecorder::class)->record(['event' => 'reviewed', 'owner_scope_key' => 'forged'], SystemActor::Background))
+    expect(fn () => app(ActivityRecorder::class)->record(['event' => 'reviewed', 'unexpected_field' => 'forged'], SystemActor::Background))
         ->toThrow(InvalidArgumentException::class);
     expect(ActivityLog::query()->count())->toBe(0);
 });

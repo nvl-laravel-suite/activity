@@ -9,11 +9,10 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Str;
 use LogicException;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Support\Enums\SystemActor;
 
 /**
- * Reviews an unowned Spatie v5 audit table and runs the additive schema changes that complete it.
+ * Reviews a Spatie v5 audit table and runs the additive schema changes that complete it.
  *
  * Shared by the compatibility adopter and the checkpointed adoption adapter so both apply the same rules.
  *
@@ -36,17 +35,14 @@ final readonly class ActivitySchemaInspector
         'causer_type', 'causer_id', 'properties', 'attribute_changes', 'created_at', 'updated_at',
     ];
 
-    public function __construct(private ActivityAccess $access, private ActivityOwnershipGuard $ownership) {}
+    public function __construct(private ActivityAccess $access) {}
 
     /**
-     * Authorize the actor to adopt and refuse once native Ownership is enabled.
+     * Authorize the actor to adopt legacy Activity storage.
      */
     public function authorize(Authenticatable|SystemActor $actor): void
     {
         $this->access->authorize($actor, 'adopt');
-        if ($this->ownership->enabled()) {
-            throw new LogicException('Adopt legacy Activity storage before enabling native Ownership.');
-        }
     }
 
     /** @return array{Connection,string} The configured Activity connection and table. */
@@ -266,9 +262,6 @@ final readonly class ActivitySchemaInspector
         $missing = array_diff(self::REQUIRED_COLUMNS, array_keys($columns));
         if ($missing !== []) {
             throw new LogicException('Incompatible Activity schema; missing columns: '.implode(', ', $missing).'.');
-        }
-        if (isset($columns['owner_scope_key']) || isset($columns['owner_reference'])) {
-            throw new LogicException('Existing owned Activity storage requires its Ownership adoption workflow.');
         }
         foreach (array_intersect_key($columns, array_flip(['id', 'subject_id', 'causer_id', 'batch_uuid'])) as $column) {
             if (! in_array($column['type_name'], ['char', 'string', 'text', 'uuid', 'varchar'], true) || $column['auto_increment']) {

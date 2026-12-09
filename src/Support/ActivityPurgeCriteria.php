@@ -39,6 +39,7 @@ final readonly class ActivityPurgeCriteria
         public array $subjectIds = [],
         public array $causerTypes = [],
         public array $causerIds = [],
+        public ?string $store = null,
     ) {
         if ($days !== null && $before !== null) {
             throw ActivityPurgeCriteriaException::mutuallyExclusiveCutoffs();
@@ -52,6 +53,9 @@ final readonly class ActivityPurgeCriteria
         $cutoff = $this->cutoff();
         if ($this->afterCutoff()?->gte($cutoff)) {
             throw ActivityPurgeCriteriaException::invalidRange();
+        }
+        if ($this->store !== null && preg_match('/^[a-z][a-z0-9_-]{0,62}$/D', $this->store) !== 1) {
+            throw new \InvalidArgumentException("Activity store [{$this->store}] is invalid.");
         }
     }
 
@@ -89,6 +93,9 @@ final readonly class ActivityPurgeCriteria
             throw ActivityPurgeCriteriaException::missingCutoff();
         }
 
+        $storeOption = $options['store'] ?? null;
+        $store = is_string($storeOption) && trim($storeOption) !== '' ? trim($storeOption) : null;
+
         return new self(
             days: $days,
             before: $before,
@@ -101,6 +108,7 @@ final readonly class ActivityPurgeCriteria
             subjectIds: self::normalizeArrayOption($options['subject-id'] ?? []),
             causerTypes: self::normalizeArrayOption($options['causer-type'] ?? []),
             causerIds: self::normalizeArrayOption($options['causer-id'] ?? []),
+            store: $store,
         );
     }
 
@@ -207,6 +215,12 @@ final readonly class ActivityPurgeCriteria
         if ($this->causerIds !== []) {
             $parts[] = (string) trans('nvl-activity::activity/general.console.criteria.causer_ids', [
                 'value' => implode(', ', $this->causerIds),
+            ]);
+        }
+
+        if ($this->store !== null) {
+            $parts[] = (string) trans('nvl-activity::activity/general.console.criteria.store', [
+                'value' => $this->store,
             ]);
         }
 

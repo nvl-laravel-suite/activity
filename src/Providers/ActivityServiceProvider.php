@@ -9,11 +9,9 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\ServiceProvider;
 use Nvl\Activity\Adoption\ActivitySchemaAdoptionAdapter;
 use Nvl\Activity\Console\Commands\ActivityDoctorCommand;
+use Nvl\Activity\Console\Commands\MakeActivityLogCommand;
 use Nvl\Activity\Console\Commands\PurgeActivityLogsCommand;
 use Nvl\Activity\Console\Commands\PurgeSystemActivityLogsCommand;
-use Nvl\Activity\Ownership\ActivityAdoptionAdapter;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
-use Nvl\Activity\Ownership\ActivityResourceRegistrar;
 use Nvl\Activity\Services\ActivityCaptureContext;
 use Nvl\Activity\Services\ActivityDiffBuilder;
 use Nvl\Activity\Services\ActivityDoctor;
@@ -23,18 +21,16 @@ use Nvl\Activity\Services\ActivityReader;
 use Nvl\Activity\Services\ActivityRecorder;
 use Nvl\Activity\Services\ActivityRelationLoader;
 use Nvl\Activity\Services\ActivityRetentionContext;
+use Nvl\Activity\Services\ActivityStoreRegistry;
 use Nvl\Activity\Services\HeadlineRenderer;
 use Nvl\Activity\Services\LabelResolver;
 use Nvl\Activity\Services\MappingRegistry;
 use Nvl\Activity\Services\TimelineFilter;
 use Nvl\Activity\Support\ActivityEventPolicy;
 use Nvl\Activity\Support\ModelActivityMappingResolver;
-use Nvl\Ownership\Services\OwnershipAdoptionRegistry;
 use Nvl\Support\Adoption\AdoptionRegistry;
 use Nvl\Support\Doctor\PackageDoctorContributor;
 use Nvl\Support\Globals\GlobalNames;
-use Nvl\Support\Ownership\Contracts\OwnershipIntegratedProvider;
-use Nvl\Support\Ownership\Services\OwnershipResourceRegistry;
 use Nvl\Support\Providers\SupportServiceProvider;
 use Nvl\Support\Traits\MergesPackageConfiguration;
 use Nvl\Support\Traits\RegistersNamespacedResources;
@@ -42,7 +38,7 @@ use Nvl\Support\Traits\RegistersNamespacedResources;
 /**
  * Registers the standalone activity package services and extensions.
  */
-final class ActivityServiceProvider extends ServiceProvider implements OwnershipIntegratedProvider
+final class ActivityServiceProvider extends ServiceProvider
 {
     use MergesPackageConfiguration;
     use RegistersNamespacedResources;
@@ -58,13 +54,8 @@ final class ActivityServiceProvider extends ServiceProvider implements Ownership
 
         $this->mergePackageConfiguration(__DIR__.'/../../config/nvl-activity.php', 'activity');
         $this->app->singleton(ActivityModelRegistry::class);
+        $this->app->singleton(ActivityStoreRegistry::class);
         $this->app->booting(fn () => $this->app->make(ActivityModelRegistry::class)->prepare());
-
-        $this->app->booted(function (): void {
-            if ($this->app->bound(OwnershipAdoptionRegistry::class)) {
-                $this->app->make(OwnershipAdoptionRegistry::class)->register('activity', ActivityAdoptionAdapter::class);
-            }
-        });
 
         $this->app->singleton(ActivityPolicyRegistry::class, function (): ActivityPolicyRegistry {
             $registry = new ActivityPolicyRegistry;
@@ -98,7 +89,6 @@ final class ActivityServiceProvider extends ServiceProvider implements Ownership
     {
         $this->app->make(ActivityModelRegistry::class)->activityLogClass();
         $this->app->make(AdoptionRegistry::class)->register('activity', ActivitySchemaAdoptionAdapter::class);
-        (new ActivityResourceRegistrar)->register($this->app->make(OwnershipResourceRegistry::class), $this->app->make('config')->get('nvl-ownership.enabled') === true);
 
         $this->publishes([
             __DIR__.'/../../resources/boost/skills' => base_path('.agents/skills'),
@@ -127,6 +117,7 @@ final class ActivityServiceProvider extends ServiceProvider implements Ownership
     protected function registerCommands(): void
     {
         $this->commands([
+            MakeActivityLogCommand::class,
             PurgeActivityLogsCommand::class,
             PurgeSystemActivityLogsCommand::class,
             ActivityDoctorCommand::class,
@@ -170,7 +161,6 @@ final class ActivityServiceProvider extends ServiceProvider implements Ownership
         $this->app->singleton(MappingRegistry::class);
         $this->app->singleton(TimelineFilter::class);
         $this->app->scoped(ActivityRelationLoader::class);
-        $this->app->scoped(ActivityOwnershipGuard::class);
         $this->app->scopedIf(ActivityCaptureContext::class);
 
         $this->app->singleton(LabelResolver::class, function (Application $app): LabelResolver {

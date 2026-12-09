@@ -31,6 +31,7 @@ final readonly class ActivityRecordEnvelope
         public ?array $attributes = null,
         public ?array $old = null,
         public ?string $scalarActorId = null,
+        public ?string $store = null,
     ) {
         if (! Str::isUuid($id) || $id !== trim($id)) {
             throw new InvalidArgumentException('Activity envelope IDs must be valid UUIDs.');
@@ -51,6 +52,10 @@ final readonly class ActivityRecordEnvelope
             throw new InvalidArgumentException('Activity envelope scalar actor IDs must contain 1 to 255 non-blank characters.');
         }
 
+        if ($store !== null && preg_match('/^[a-z][a-z0-9_-]{0,62}$/D', $store) !== 1) {
+            throw new InvalidArgumentException('Activity envelope store names must be lowercase alphanumeric with underscores or hyphens.');
+        }
+
         ActivityMetadata::record($context, 'context');
         ActivityMetadata::nullableRecord($attributes, 'attributes');
         ActivityMetadata::nullableRecord($old, 'old');
@@ -59,11 +64,11 @@ final readonly class ActivityRecordEnvelope
     /**
      * Return the stable JSON-compatible payload for an outbox row.
      *
-     * @return array{id: string, subject: array{type: string, id: string|int}, causer: array{type: string, id: string|int}|null, event: string, logName: string, occurredAt: string, context: array<string, mixed>, attributes: array<string, mixed>|null, old: array<string, mixed>|null, scalarActorId: string|null}
+     * @return array{id: string, subject: array{type: string, id: string|int}, causer: array{type: string, id: string|int}|null, event: string, logName: string, occurredAt: string, context: array<string, mixed>, attributes: array<string, mixed>|null, old: array<string, mixed>|null, scalarActorId: string|null, store?: string}
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'id' => $this->id,
             'subject' => ['type' => $this->subject->type, 'id' => $this->subject->id],
             'causer' => $this->causer === null ? null : ['type' => $this->causer->type, 'id' => $this->causer->id],
@@ -75,6 +80,12 @@ final readonly class ActivityRecordEnvelope
             'old' => $this->old,
             'scalarActorId' => $this->scalarActorId,
         ];
+
+        if ($this->store !== null) {
+            $payload['store'] = $this->store;
+        }
+
+        return $payload;
     }
 
     /**
@@ -84,19 +95,23 @@ final readonly class ActivityRecordEnvelope
      */
     public static function fromArray(array $payload): self
     {
-        $keys = ['id', 'subject', 'causer', 'event', 'logName', 'occurredAt', 'context', 'attributes', 'old', 'scalarActorId'];
+        $requiredKeys = ['id', 'subject', 'causer', 'event', 'logName', 'occurredAt', 'context', 'attributes', 'old', 'scalarActorId'];
+        $hasStore = array_key_exists('store', $payload);
+        $expectedKeys = $hasStore ? [...$requiredKeys, 'store'] : $requiredKeys;
         $payloadKeys = array_keys($payload);
-        sort($keys);
+        sort($expectedKeys);
         sort($payloadKeys);
-        if ($payloadKeys !== $keys) {
+        if ($payloadKeys !== $expectedKeys) {
             throw new InvalidArgumentException('Activity envelope payload keys are invalid.');
         }
 
         $subject = self::reference($payload['subject']);
         $causer = $payload['causer'] === null ? null : self::reference($payload['causer']);
+        $store = $hasStore ? $payload['store'] : null;
         if (! is_string($payload['id']) || ! is_string($payload['event'])
             || ! is_string($payload['logName']) || ! is_string($payload['occurredAt'])
-            || ($payload['scalarActorId'] !== null && ! is_string($payload['scalarActorId']))) {
+            || ($payload['scalarActorId'] !== null && ! is_string($payload['scalarActorId']))
+            || ($store !== null && ! is_string($store))) {
             throw new InvalidArgumentException('Activity envelope payload types are invalid.');
         }
 
@@ -121,6 +136,7 @@ final readonly class ActivityRecordEnvelope
             attributes: $attributes,
             old: $old,
             scalarActorId: $payload['scalarActorId'],
+            store: $store,
         );
     }
 

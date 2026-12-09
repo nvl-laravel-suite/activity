@@ -13,7 +13,6 @@ use Nvl\Activity\Enums\ActivitySource;
 use Nvl\Activity\Exceptions\ActivityRecordingException;
 use Nvl\Activity\Jobs\PurgeActivityLogsJob;
 use Nvl\Activity\Models\ActivityLog;
-use Nvl\Activity\Ownership\ActivityOwnershipGuard;
 use Nvl\Activity\Services\ActivityRecorder;
 use Nvl\Activity\Support\ActivityCauserReference;
 use Nvl\Activity\Support\ActivityRecordEnvelope;
@@ -230,7 +229,6 @@ test('the canonical writer records caller batches and rejects scalar attribution
 
 test('the canonical writer records model-free subject references without reading a subject table', function (): void {
     $subject = new ActivitySubjectReference(' domain.resource ', ' resource-42 ');
-    app(ActivityOwnershipGuard::class)->attributes();
     DB::flushQueryLog();
     DB::enableQueryLog();
 

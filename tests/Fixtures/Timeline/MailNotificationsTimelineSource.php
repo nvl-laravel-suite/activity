@@ -30,11 +30,6 @@ final readonly class MailNotificationsTimelineSource implements ActivityTimeline
         app(MailNotificationReadAuthorization::class)->authorize(MailNotificationReadAbility::List, $this->actor);
         $reference = self::reference($subject);
 
-        // Unlike MailHistory, this does not apply OwnershipBoundary itself: ActivityReader::timeline()
-        // applies it to every source query when Ownership is enabled, and without Ownership it only
-        // checks storage. Calling query() outside timeline()? Wrap it in
-        // app(OwnershipBoundary::class)->query($query, 'mail.notifications') first.
-
         return app(MailModelRegistry::class)->notificationClass()::query()
             ->where('notifiable_type', $reference->type)
             ->where('notifiable_id', (string) $reference->id)

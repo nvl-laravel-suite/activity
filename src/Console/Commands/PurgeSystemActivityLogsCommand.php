@@ -33,6 +33,7 @@ final class PurgeSystemActivityLogsCommand extends Command
         {--subject-id=* : Restrict purge to one or more subject identifiers}
         {--causer-type=* : Restrict purge to one or more causer class names}
         {--causer-id=* : Restrict purge to one or more causer identifiers}
+        {--store= : Restrict purge to a single registered activity store}
         {--include-important : Explicitly include protected important evidence}
         {--dry-run : Report count without deleting}';
 

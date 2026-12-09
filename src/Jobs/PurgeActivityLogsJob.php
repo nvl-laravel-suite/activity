@@ -13,15 +13,12 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Nvl\Activity\Builders\ActivityLogBuilder;
-use Nvl\Activity\Services\ActivityModelRegistry;
 use Nvl\Activity\Services\ActivityPolicyRegistry;
 use Nvl\Activity\Services\ActivityRetentionContext;
+use Nvl\Activity\Services\ActivityStoreRegistry;
 use Nvl\Activity\Support\ActivityPurgeCriteria;
 use Nvl\Support\Config\PackageOptions;
 use Nvl\Support\Facades\PackageLog;
-use Nvl\Support\Ownership\Contracts\OwnershipBoundary;
-use Nvl\Support\Ownership\Contracts\OwnershipQueuedJob;
-use Nvl\Support\Ownership\Traits\CapturesOwnership;
 use Throwable;
 use UnexpectedValueException;
 
@@ -31,9 +28,8 @@ use UnexpectedValueException;
  * One run deletes a bounded number of rows and hands the rest to a new job that
  * continues after the last row it handled, so a run stays far below its timeout.
  */
-final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
+final class PurgeActivityLogsJob implements ShouldQueue
 {
-    use CapturesOwnership;
     use Dispatchable;
     use InteractsWithQueue;
     use Queueable;
@@ -94,11 +90,11 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
         ?string $afterCreatedAt = null,
         ?string $afterId = null,
         int $deletedBefore = 0,
+        public readonly ?string $store = null,
     ) {
         $this->afterCreatedAt = $afterCreatedAt;
         $this->afterId = $afterId;
         $this->deletedBefore = $deletedBefore;
-        $this->captureOwnership();
         $this->onConnection(PackageOptions::queueConnection('activity'));
         $this->onQueue(PackageOptions::queueName('activity'));
         $this->afterCommit();
@@ -107,23 +103,24 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
     /**
      * Execute the job: delete one bounded run of old activity logs, then continue in a new job.
      */
-    public function handle(OwnershipBoundary $boundary): void
+    public function handle(): void
     {
         $criteria = $this->resolvedCriteria();
+        $store = $this->resolvedStore();
         $lock = Cache::lock(
-            'nvl:activity:purge:'.hash('sha256', $boundary->key('activity.events', 'purge')),
+            self::lockKey($store),
             $this->lockSeconds(),
         );
 
         if (! $lock->get()) {
-            PackageLog::log('activity', 'notice', 'nvl.activity.purge.delayed', [], 'normal');
+            PackageLog::log('activity', 'notice', 'nvl.activity.purge.delayed', ['store' => $store], 'normal');
             $this->release(self::LOCK_RETRY_DELAY_SECONDS);
 
             return;
         }
 
         try {
-            $continuation = app(ActivityRetentionContext::class)->run(fn (): ?self => $this->purge($criteria, $boundary));
+            $continuation = app(ActivityRetentionContext::class)->run(fn (): ?self => $this->purge($criteria, $store));
         } finally {
             $lock->release();
         }
@@ -131,6 +128,21 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
         if ($continuation !== null) {
             dispatch($continuation);
         }
+    }
+
+    /**
+     * Return the deterministic lock key for the configured Activity storage table.
+     */
+    public static function lockKey(?string $store = null): string
+    {
+        $model = ActivityStoreRegistry::instance()->newInstance($store ?? ActivityStoreRegistry::DEFAULT_STORE);
+        $connection = $model->getConnection();
+
+        return 'nvl:activity:purge:'.hash('sha256', implode('|', [
+            (string) $connection->getName(),
+            (string) $connection->getDatabaseName(),
+            $connection->getTablePrefix().$model->getTable(),
+        ]));
     }
 
     /**
@@ -166,6 +178,7 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
     public function failed(?Throwable $exception): void
     {
         PackageLog::log('activity', 'error', 'nvl.activity.purge.failed', [
+            'store' => $this->resolvedStore(),
             'days' => $this->days,
             'system_only' => $this->systemOnly,
             'include_important' => $this->criteria instanceof ActivityPurgeCriteria
@@ -180,14 +193,14 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
      *
      * @return self|null The job continuing after the last handled row, or null once the purge is complete.
      */
-    private function purge(ActivityPurgeCriteria $criteria, OwnershipBoundary $boundary): ?self
+    private function purge(ActivityPurgeCriteria $criteria, string $store): ?self
     {
         $totalDeleted = $this->deletedBefore;
         $afterCreatedAt = $this->afterCreatedAt;
         $afterId = $this->afterId;
 
         for ($chunk = 0; $chunk < self::CHUNKS_PER_RUN; $chunk++) {
-            $rows = $this->purgeableQuery($criteria, $boundary)
+            $rows = $this->purgeableQuery($criteria, $store)
                 ->when($afterCreatedAt !== null && $afterId !== null, static fn (Builder $query) => $query->where(
                     static fn (Builder $after) => $after->where('created_at', '>', $afterCreatedAt)
                         ->orWhere(static fn (Builder $same) => $same->where('created_at', $afterCreatedAt)->where('id', '>', $afterId)),
@@ -201,18 +214,7 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
                 break;
             }
 
-            $query = $boundary->query(ActivityModelRegistry::query(), 'activity.events')->whereKey($rows->modelKeys());
-            if (isset($boundary->attributes('activity.events')['owner_scope_key'])) {
-                $deleted = 0;
-                foreach ($query->get() as $activity) {
-                    if ($activity->delete() !== true) {
-                        throw new UnexpectedValueException('An owned audit deletion was cancelled.');
-                    }
-                    $deleted++;
-                }
-            } else {
-                $deleted = $query->delete();
-            }
+            $deleted = ActivityStoreRegistry::instance()->query($store)->whereKey($rows->modelKeys())->delete();
 
             if (! is_int($deleted)) {
                 throw new UnexpectedValueException('Activity purge did not return a deletion count.');
@@ -228,11 +230,12 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
             }
 
             if ($chunk === self::CHUNKS_PER_RUN - 1) {
-                return new self($this->days, $this->systemOnly, $this->criteria, $afterCreatedAt, $afterId, $totalDeleted);
+                return new self($this->days, $this->systemOnly, $this->criteria, $afterCreatedAt, $afterId, $totalDeleted, $store);
             }
         }
 
         PackageLog::log('activity', 'info', 'nvl.activity.purge.completed', [
+            'store' => $store,
             'deleted' => $totalDeleted,
             'days' => $criteria->days,
             'before' => $criteria->cutoff()->toIso8601String(),
@@ -257,43 +260,66 @@ final class PurgeActivityLogsJob implements OwnershipQueuedJob, ShouldQueue
      * @param  bool  $systemOnly  Only count system-generated entries
      * @return int Number of purgeable entries
      */
-    public static function countPurgeable(int $days, bool $systemOnly = false, ?OwnershipBoundary $boundary = null): int
+    public static function countPurgeable(int $days, bool $systemOnly = false): int
     {
-        return self::countPurgeableForCriteria(ActivityPurgeCriteria::fromDays($days, $systemOnly), $boundary);
+        return self::countPurgeableForCriteria(ActivityPurgeCriteria::fromDays($days, $systemOnly));
     }
 
     /**
      * Count entries matching the supplied purge criteria without deleting them.
      */
-    public static function countPurgeableForCriteria(ActivityPurgeCriteria $criteria, ?OwnershipBoundary $boundary = null): int
+    public static function countPurgeableForCriteria(ActivityPurgeCriteria $criteria): int
     {
-        return self::newPurgeableQuery($criteria, $boundary)->count();
+        $registry = ActivityStoreRegistry::instance();
+        $stores = $criteria->store !== null ? [$registry->get($criteria->store)->name] : $registry->names();
+        $total = 0;
+
+        foreach ($stores as $store) {
+            $total += self::newPurgeableQuery($criteria, $store)->count();
+        }
+
+        return $total;
     }
 
     /**
      * Build the shared purge eligibility query.
      */
-    private function purgeableQuery(ActivityPurgeCriteria $criteria, OwnershipBoundary $boundary): ActivityLogBuilder
+    private function purgeableQuery(ActivityPurgeCriteria $criteria, string $store): ActivityLogBuilder
     {
-        return self::newPurgeableQuery($criteria, $boundary);
+        return self::newPurgeableQuery($criteria, $store);
     }
 
     /**
      * Build the shared purge eligibility query.
      */
-    private static function newPurgeableQuery(ActivityPurgeCriteria $criteria, ?OwnershipBoundary $boundary): ActivityLogBuilder
+    private static function newPurgeableQuery(ActivityPurgeCriteria $criteria, string $store): ActivityLogBuilder
     {
-        $query = ActivityModelRegistry::query();
-        if ($boundary !== null) {
-            $query = $boundary->query($query, 'activity.events');
-        }
-        if (! $query instanceof ActivityLogBuilder) {
-            throw new UnexpectedValueException('Activity purge requires the canonical Activity query builder.');
-        }
-
+        $registry = ActivityStoreRegistry::instance();
+        $definition = $registry->get($store);
+        $query = $registry->query($store);
         app(ActivityPolicyRegistry::class)->retainable($query);
 
+        if ($definition->retentionDays !== null) {
+            $query->olderThan(now()->toImmutable()->subDays($definition->retentionDays));
+        }
+
         return $query->applyPurgeCriteria($criteria);
+    }
+
+    /**
+     * Resolve the effective activity store for this job execution.
+     */
+    private function resolvedStore(): string
+    {
+        if ($this->store !== null) {
+            return $this->store;
+        }
+
+        if ($this->criteria !== null && $this->criteria->store !== null) {
+            return $this->criteria->store;
+        }
+
+        return ActivityStoreRegistry::DEFAULT_STORE;
     }
 
     /**
