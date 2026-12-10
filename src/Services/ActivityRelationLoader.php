@@ -38,6 +38,18 @@ final class ActivityRelationLoader
     {
         $columns = $model->getConnection()->getSchemaBuilder()->getColumnListing($model->getTable());
         $allowed = [$model->getKeyName(), 'name', 'email', 'first_name', 'last_name'];
+        $configured = config('nvl-activity.causer_suggestions.search_attributes', []);
+        if (is_array($configured)) {
+            $excluded = array_merge(
+                ['password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes'],
+                $model->getHidden(),
+            );
+            foreach ($configured as $attribute) {
+                if (is_string($attribute) && $attribute !== '' && ! in_array($attribute, $excluded, true)) {
+                    $allowed[] = $attribute;
+                }
+            }
+        }
 
         return array_values(array_intersect(array_values(array_unique($allowed)), $columns));
     }

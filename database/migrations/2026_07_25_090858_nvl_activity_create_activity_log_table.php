@@ -115,9 +115,10 @@ return new class extends Migration
             || ! $this->isStringColumn($batchUuid)
             || $id['auto_increment'] !== false
             || ! $hasPrimaryId) {
-            throw new LogicException(
-                'Existing Activity table [activity_log] cannot be baselined; it requires a non-incrementing string primary ID plus string batch and morph identifiers.',
-            );
+            throw new LogicException(sprintf(
+                'Existing Activity table [%s] cannot be baselined; it requires a non-incrementing string primary ID plus string batch and morph identifiers.',
+                ActivityTables::get(ActivityTables::ActivityLog),
+            ));
         }
 
         $jsonColumns = ['properties', 'attribute_changes'];

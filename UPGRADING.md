@@ -1,4 +1,13 @@
-# Upgrade to NVL Light
+# Upgrading NVL Activity
+
+## Major 8
+
+Major 8 targets PHP 8.4 and Laravel 13, removes the retired `nvl/ownership` integration, and adds multi-store activity log support (`nvl-activity.stores`, `ActivityStoreRegistry`, `php artisan nvl:activity:make-log <name>`, and `--store` on purge commands). Upgrade required NVL peers together to `^8.0`.
+
+- Multi-store offset `ActivityReader::paginate()` is bounded to a 10,000-row window (`page * per_page <= 10000`) to protect worker memory; narrow by `store` or use `ActivityReader::cursor()` for deeper traversal.
+- `ActivityRelationLoader::causerColumns()` now includes configured non-sensitive `nvl-activity.causer_suggestions.search_attributes` (excluding passwords, tokens, and model-hidden columns).
+
+## Upgrade to NVL Light (Major 7)
 
 Target PHP 8.4, Laravel 13, Testbench 11 for development, and native NVL Activity storage. NVL Light uses major 7 and ships an optional Spatie v5 capture adapter without requiring the Spatie package.
 

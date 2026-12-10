@@ -34,6 +34,8 @@ use ReflectionClass;
  */
 final readonly class ActivityReader
 {
+    private const int MAXIMUM_MULTI_STORE_WINDOW = 10_000;
+
     public function __construct(
         private ActivityAccess $access,
         private ActivityRelationLoader $relations,
@@ -66,14 +68,22 @@ final readonly class ActivityReader
             return $page;
         }
 
+        $perPage = $filters['per_page'];
+        $currentPage = $filters['page'];
+        $offset = ($currentPage - 1) * $perPage;
+        $needed = $offset + $perPage;
+
+        if ($needed > self::MAXIMUM_MULTI_STORE_WINDOW) {
+            throw new InvalidArgumentException(sprintf(
+                'Multi-store offset pagination is bounded to %d rows; filter by store or use cursor pagination.',
+                self::MAXIMUM_MULTI_STORE_WINDOW,
+            ));
+        }
+
         $total = 0;
         foreach ($targetStores as $store) {
             $total += $this->indexQueryForStore($store, $filters, $actor)->count();
         }
-
-        $perPage = $filters['per_page'];
-        $currentPage = $filters['page'];
-        $offset = ($currentPage - 1) * $perPage;
 
         if ($total === 0 || $offset >= $total) {
             return new LengthAwarePaginator(
@@ -85,7 +95,6 @@ final readonly class ActivityReader
             );
         }
 
-        $needed = $offset + $perPage;
         $candidates = [];
         foreach ($targetStores as $store) {
             foreach ($this->indexQueryForStore($store, $filters, $actor)->limit($needed)->get() as $item) {

@@ -675,3 +675,21 @@ it('preserves Eloquent whereHas, eager loading, fresh/refresh, immutability, pos
         ->and($selfDeleteLog?->activityStore())->toBe('bookings')
         ->and(ActivityLog::forStore('default')->where('event', 'deleted')->count())->toBe(0);
 });
+
+it('rejects deep multi-store offset pagination beyond the bounded memory window', function (): void {
+    ActivitySchema::create('nvl_activity_bookings');
+    config()->set('nvl-activity.stores', [
+        'bookings' => ['table' => 'nvl_activity_bookings'],
+    ]);
+
+    expect(fn () => app(ActivityReader::class)->paginate([
+        'per_page' => 100,
+        'page' => 101,
+    ], SystemActor::Background))->toThrow(InvalidArgumentException::class, '10000');
+});
+
+it('returns clean failure exit codes from purge commands when given an unknown store', function (string $command): void {
+    $this->artisan($command, ['--store' => 'missing-store', '--dry-run' => true])
+        ->expectsOutputToContain('missing-store')
+        ->assertExitCode(1);
+})->with(['nvl:activity:purge', 'nvl:activity:purge-system']);

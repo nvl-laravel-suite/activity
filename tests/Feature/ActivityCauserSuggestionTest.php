@@ -334,3 +334,27 @@ test('causer suggestions fold Bulgarian case on every supported database', funct
 
     expect(app(ActivityReader::class)->causers(SystemActor::Background, $term)->modelKeys())->toBe([$match->getKey()]);
 })->with(['иван', 'ПЕТРОВ', 'иВаН пЕтРоВ']);
+
+test('causer suggestions support custom configured search attributes while still excluding sensitive columns', function (): void {
+    Schema::create('activity_test_causers', function (Blueprint $table): void {
+        $table->increments('causer_key');
+        $table->string('name');
+        $table->string('username');
+        $table->string('password');
+    });
+    config([
+        'nvl-activity.causer_suggestions.model' => TestActivityCauser::class,
+        'nvl-activity.causer_suggestions.search_attributes' => ['username', 'password'],
+    ]);
+    $causer = TestActivityCauser::query()->create(['name' => 'Ada Lovelace', 'username' => 'adalovelace', 'password' => 'top-secret']);
+    ActivityLog::query()->create(['description' => 'reviewed', 'causer_type' => $causer->getMorphClass(), 'causer_id' => $causer->getKey(), 'event' => 'created']);
+
+    $matches = app(ActivityReader::class)->causers(SystemActor::Background, 'adalovelace');
+    expect($matches)->toHaveCount(1)
+        ->and($matches->first()?->getAttributes())->toBe([
+            'causer_key' => $causer->getKey(),
+            'name' => 'Ada Lovelace',
+            'username' => 'adalovelace',
+        ])
+        ->and(app(ActivityReader::class)->causers(SystemActor::Background, 'top-secret'))->toHaveCount(0);
+});

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nvl\Activity\Console\Commands;
 
 use Illuminate\Console\Command;
+use InvalidArgumentException;
 use Nvl\Activity\Exceptions\ActivityException;
 use Nvl\Activity\Services\ActivityPurgeDispatcher;
 use Nvl\Activity\Support\ActivityPurgeCriteria;
@@ -55,25 +56,25 @@ final class PurgeSystemActivityLogsCommand extends Command
                 forceSystemOnly: true,
                 defaultDays: $this->configuredDefaultDays(),
             );
-        } catch (ActivityException $exception) {
+
+            $this->writeCriteriaSummary($criteria);
+
+            if ((bool) $this->option('dry-run')) {
+                $count = $this->purges->count($criteria, SystemActor::Background);
+                $this->info((string) trans(
+                    'nvl-activity::activity/general.console.purge.system_dry_run',
+                    ['count' => $count],
+                ));
+
+                return self::SUCCESS;
+            }
+
+            $this->purges->dispatch($criteria, SystemActor::Background);
+        } catch (ActivityException|InvalidArgumentException $exception) {
             $this->error($exception->getMessage());
 
             return self::FAILURE;
         }
-
-        $this->writeCriteriaSummary($criteria);
-
-        if ((bool) $this->option('dry-run')) {
-            $count = $this->purges->count($criteria, SystemActor::Background);
-            $this->info((string) trans(
-                'nvl-activity::activity/general.console.purge.system_dry_run',
-                ['count' => $count],
-            ));
-
-            return self::SUCCESS;
-        }
-
-        $this->purges->dispatch($criteria, SystemActor::Background);
 
         $this->info((string) trans('nvl-activity::activity/general.console.purge.system_dispatched'));
 

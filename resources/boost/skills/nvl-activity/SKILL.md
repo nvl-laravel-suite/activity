@@ -30,7 +30,8 @@ Actor policy governs attribution; execution still needs host permission.
 
 ## Choose the complete capability
 
-- `ActivityRecorder::record`: validate, authorize, redact and persist one explicit semantic fact.
+- `ActivityStoreRegistry` and `nvl-activity.stores`: isolate domain activity streams into dedicated tables/connections, scaffolded with `nvl:activity:make-log`.
+- `ActivityRecorder::record`: validate, authorize, redact and persist one explicit semantic fact (optionally targeting a named `store`).
 - `recordEnvelope`: idempotently deliver already-authorized immutable facts from a domain outbox.
 - `ActivityCaptureContext::run` with `HasModelActivity` and mappings: capture native CRUD facts.
 - `ActivityReader::paginate` / `cursor` / `find`: admitted native history reads.
@@ -60,9 +61,9 @@ Capture scopes restore nested state in `finally`; quiet/bulk writes need explici
 ## Models, reads and retention
 
 Configure `models.activity_log` before boot to a compatible ActivityLog subclass.
-Preserve native UUIDs, casts, query/persistence hooks, ownership and package table/connection.
+Preserve native UUIDs, casts, query/persistence hooks and package table/connection.
 Add native listeners through observers or traits; invariant listeners remain final.
 Use bounded native projections; do not hydrate arbitrary actor security attributes.
 Purge queue requests/events follow outer commit through process-local callbacks.
-Once queued, jobs retain captured owner scope, locks, bounded chunks, backoff and failure handling.
-Use `nvl:activity:doctor`, `nvl:activity:purge` and `nvl:activity:purge-system` as documented in usage.
+Once queued, jobs retain store targeting, locks, bounded chunks, backoff and failure handling.
+Use `nvl:activity:doctor`, `nvl:activity:make-log`, `nvl:activity:purge` (`--store`) and `nvl:activity:purge-system` (`--store`) as documented in usage.
